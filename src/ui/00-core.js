@@ -185,7 +185,7 @@ function syncLogSounds() {
 function pushUndo() {
   if (!state) return;
   try {
-    undoStack.push(structuredClone(state));
+    undoStack.push(typeof structuredClone === 'function' ? structuredClone(state) : JSON.parse(JSON.stringify(state)));
     if (undoStack.length > 80) undoStack.shift();
   } catch (e) { /* ignore */ }
 }

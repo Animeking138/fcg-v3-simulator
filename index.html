@@ -34,7 +34,7 @@ html, body {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
-body { height: 100dvh; }
+body { height: 100vh; height: 100dvh; }
 button, input, select, textarea { font-family: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
 h1, h2, h3, h4 { font-family: Impact, "Arial Narrow", "Arial Black", sans-serif; letter-spacing: 1px; margin: 0; }
@@ -44,7 +44,7 @@ h1, h2, h3, h4 { font-family: Impact, "Arial Narrow", "Arial Black", sans-serif;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr) auto auto;
-  width: 100vw; height: 100dvh;
+  width: 100vw; height: 100vh; height: 100dvh;
   position: relative; overflow: hidden;
   background: var(--bg);
 }
@@ -276,7 +276,7 @@ textarea { resize: vertical; }
   pointer-events: none;
 }
 .mini-card.tapped::after {
-  content: ''; position: absolute; inset: 0; background: rgba(31, 29, 27, .58); z-index: 3; pointer-events: none;
+  content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: rgba(31, 29, 27, .58); z-index: 3; pointer-events: none;
 }
 .mini-card.tapped .tapped-tag { display: block; }
 .mini-card.targetable { outline: 3px solid var(--mustard); outline-offset: 2px; z-index: 8; }
@@ -451,15 +451,15 @@ textarea { resize: vertical; }
 
 /* ---------------- Modals ---------------- */
 #modal-root {
-  position: fixed; inset: 0; z-index: 100; background: rgba(15, 14, 13, .84);
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 100; background: rgba(15, 14, 13, .84);
   display: flex; align-items: center; justify-content: center; padding: 8px;
 }
 .modal-box {
   background: var(--table); border: 3px solid var(--ink); box-shadow: 6px 6px 0 var(--shadow);
   color: var(--paper); display: flex; flex-direction: column;
-  max-width: min(720px, 97vw); max-height: 95dvh; width: auto; min-width: min(320px, 96vw);
+  max-width: min(720px, 97vw); max-height: 95vh; max-height: 95dvh; width: auto; min-width: min(320px, 96vw);
 }
-.modal-box.wide { width: min(1220px, 97vw); max-width: 1220px; height: 93dvh; }
+.modal-box.wide { width: min(1220px, 97vw); max-width: 1220px; height: 93vh; height: 93dvh; }
 .modal-box.medium { width: min(620px, 96vw); }
 .modal-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -659,7 +659,7 @@ textarea { resize: vertical; }
 .modal-body .deck-row { color: var(--ink); }
 @media (max-width: 820px) {
   .editor-filters input[type="text"] { width: 110px; }
-  .modal-box.wide { width: 98vw; height: 95dvh; }
+  .modal-box.wide { width: 98vw; height: 95vh; height: 95dvh; }
   .inspector { width: min(330px, 92vw); }
 }
 @media (max-height: 720px) {
@@ -680,9 +680,46 @@ textarea { resize: vertical; }
 ::-webkit-scrollbar-thumb { background: var(--mustard); border: 1px solid var(--ink); }
 ::-webkit-scrollbar-thumb:hover { background: var(--paper); }
 
+/* ---------------- Legacy-engine fallbacks (browsers without aspect-ratio) ---------------- */
+#boot-error {
+  position: fixed; left: 0; right: 0; top: 0; z-index: 9999; display: none;
+  background: #9E3A34; color: #EDE4D3; border-bottom: 2px solid #1F1D1B;
+  font: bold 12px/1.4 "Courier New", monospace; padding: 8px 10px; white-space: pre-wrap; word-break: break-word;
+}
+@supports not (aspect-ratio: 1 / 1) {
+  .mini-card { height: calc(clamp(54px, 6.6vw, 84px) * 1.3158); }
+  .hand-card { height: calc(clamp(74px, 8vw, 108px) * 1.3158); }
+  .ed-card img, .ed-card .token-art { height: 118px; }
+}
+
 </style>
 </head>
 <body>
+<div id="boot-error" role="alert"></div>
+<noscript><div style="position:fixed;inset:0;z-index:9999;background:#1C1B1A;color:#EDE4D3;font:bold 14px 'Courier New',monospace;padding:20px">FCG V3 needs JavaScript enabled to run.</div></noscript>
+<script>
+(function () {
+  function show(msg) {
+    try {
+      var el = document.getElementById('boot-error');
+      if (!el) return;
+      el.textContent = 'FCG V3 failed to start: ' + msg;
+      el.style.display = 'block';
+    } catch (e) { /* ignore */ }
+  }
+  window.__fcgShowError = show;
+  window.addEventListener('error', function (e) {
+    if (e && e.message) show(e.message + (e.filename ? ' (line ' + e.lineno + ')' : ''));
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    show((r && (r.message || r)) || 'Unhandled promise rejection');
+  });
+  setTimeout(function () {
+    if (!window.__fcgBooted) show('startup did not complete — the browser may be blocking scripts or missing a required feature.');
+  }, 4000);
+})();
+</script>
 <div id="app">
   <header id="toolbar">
     <div class="brand">
@@ -2660,7 +2697,7 @@ function syncLogSounds() {
 function pushUndo() {
   if (!state) return;
   try {
-    undoStack.push(structuredClone(state));
+    undoStack.push(typeof structuredClone === 'function' ? structuredClone(state) : JSON.parse(JSON.stringify(state)));
     if (undoStack.length > 80) undoStack.shift();
   } catch (e) { /* ignore */ }
 }
@@ -4612,6 +4649,9 @@ function boot() {
     syncToolbar();
     openNewMatchModal();
   }
+  window.__fcgBooted = true;
+  const errEl = document.getElementById('boot-error');
+  if (errEl) errEl.style.display = 'none';
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

@@ -10,6 +10,31 @@
 </style>
 </head>
 <body>
+<div id="boot-error" role="alert"></div>
+<noscript><div style="position:fixed;inset:0;z-index:9999;background:#1C1B1A;color:#EDE4D3;font:bold 14px 'Courier New',monospace;padding:20px">FCG V3 needs JavaScript enabled to run.</div></noscript>
+<script>
+(function () {
+  function show(msg) {
+    try {
+      var el = document.getElementById('boot-error');
+      if (!el) return;
+      el.textContent = 'FCG V3 failed to start: ' + msg;
+      el.style.display = 'block';
+    } catch (e) { /* ignore */ }
+  }
+  window.__fcgShowError = show;
+  window.addEventListener('error', function (e) {
+    if (e && e.message) show(e.message + (e.filename ? ' (line ' + e.lineno + ')' : ''));
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    show((r && (r.message || r)) || 'Unhandled promise rejection');
+  });
+  setTimeout(function () {
+    if (!window.__fcgBooted) show('startup did not complete — the browser may be blocking scripts or missing a required feature.');
+  }, 4000);
+})();
+</script>
 <div id="app">
   <header id="toolbar">
     <div class="brand">

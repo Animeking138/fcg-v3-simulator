@@ -92,6 +92,9 @@ function boot() {
     syncToolbar();
     openNewMatchModal();
   }
+  window.__fcgBooted = true;
+  const errEl = document.getElementById('boot-error');
+  if (errEl) errEl.style.display = 'none';
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
