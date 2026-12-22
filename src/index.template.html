@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#1C1B1A">
+<title>FCG V3 — Fredbear's Card Gallery Simulator</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="toolbar">
+    <div class="brand">
+      <span class="brand-main">FCG V3</span>
+      <span class="brand-sub">FREDBEAR'S CARD GALLERY</span>
+    </div>
+    <nav class="tools" aria-label="Controls">
+      <button id="btn-new" class="btn primary" type="button">New Match</button>
+      <button id="btn-presets" class="btn" type="button">Preset Decks</button>
+      <button id="btn-editor" class="btn" type="button">Deck Editor</button>
+      <button id="btn-format" class="btn teal" type="button" title="Toggle Standard / Limited Credits format">Format: Standard</button>
+      <button id="btn-undo" class="btn" type="button">Undo</button>
+      <button id="btn-audio" class="btn" type="button">Audio: On</button>
+      <button id="btn-rules" class="btn" type="button">Rules</button>
+    </nav>
+  </header>
+
+  <section id="power-bar" aria-label="Shared Memory / Power gauge">
+    <div class="power-title">MEMORY<br>POWER</div>
+    <div class="gauge-area">
+      <div class="gauge-top">
+        <span id="gauge-left-label">100% P1</span>
+        <span id="gauge-readout">0%</span>
+        <span id="gauge-right-label">P2 100%</span>
+      </div>
+      <div id="gauge-track" class="gauge-track"></div>
+    </div>
+    <div class="power-info">
+      <span id="gauge-leverage">Leverage: 0%</span>
+      <span id="deck-counts"></span>
+    </div>
+  </section>
+
+  <main id="board-wrap">
+    <div id="board"></div>
+    <aside id="health-track" aria-label="Shared health track"></aside>
+  </main>
+
+  <section id="hand-bar">
+    <div id="hand-header">
+      <span id="hand-label">Hand</span>
+      <span id="hand-hint">Tap a card to inspect · select then click a highlighted zone</span>
+    </div>
+    <div id="hand-cards"></div>
+  </section>
+
+  <aside id="inspector" class="inspector hidden" aria-label="Card inspector"></aside>
+
+  <div id="log-panel" class="log-panel collapsed">
+    <div class="log-head">
+      <button id="log-toggle" class="log-toggle" type="button">ACTION LOG ▸</button>
+      <span id="log-latest" class="log-latest"></span>
+    </div>
+    <div id="log-body"></div>
+  </div>
+
+  <div id="modal-root" class="hidden"></div>
+  <div id="toast" class="hidden"></div>
+</div>
+
+<script>window.FCGCards = /*__CARDS__*/;</script>
+<script>window.FCG_PRESETS = /*__PRESETS__*/;</script>
+<script>/*__ENGINE__*/</script>
+<script>/*__UI__*/</script>
+</body>
+</html>

@@ -1,0 +1,484 @@
+/* ==========================================================================
+   FCG V3 — INTERACTIONS: select/target, drag-drop, AI loop, match lifecycle
+   ========================================================================== */
+let settings = {
+  format: 'standard', mode: 'ai',
+  p1Name: 'Player 1', p2Name: 'AI Opponent',
+  p1DeckId: 'preset:band', p2DeckId: 'preset:withered',
+};
+let lastConfig = null;
+
+function saveSettings() { STORAGE.set('fcg_settings_v1', settings); }
+
+/* ---------------- Deck library (presets + saved custom decks) ---------------- */
+function customDecks() { return STORAGE.get('fcg_custom_decks_v1', []); }
+function saveCustomDecks(list) { STORAGE.set('fcg_custom_decks_v1', list); }
+
+function saveCustomDeck(name, deck) {
+  const list = customDecks();
+  const clean = String(name || '').trim().slice(0, 44) || 'Custom Deck';
+  let entry = list.find(d => d.name.toLowerCase() === clean.toLowerCase());
+  if (entry) { entry.deck = deck.slice(); entry.updated = Date.now(); }
+  else {
+    entry = { id: 'custom:' + Date.now().toString(36) + Math.floor(Math.random() * 1000), name: clean, deck: deck.slice(), updated: Date.now() };
+    list.push(entry);
+  }
+  saveCustomDecks(list);
+  return entry;
+}
+
+function deckLibrary() {
+  const list = (window.FCG_PRESETS || []).map(p => ({
+    id: 'preset:' + p.id, name: p.name, deck: p.deck, tag: p.tag, desc: p.desc, builtin: true,
+  }));
+  for (const d of customDecks()) {
+    list.push({ id: d.id, name: d.name, deck: d.deck, tag: 'Custom', desc: 'Saved custom deck.', builtin: false });
+  }
+  return list;
+}
+
+function deckById(id) {
+  const lib = deckLibrary();
+  return lib.find(d => d.id === id) || lib[0] || null;
+}
+
+/* ---------------- Match persistence ---------------- */
+function saveMatch() {
+  if (!state) return;
+  try { STORAGE.set('fcg_match_v1', state); } catch (e) { /* quota */ }
+}
+
+function loadSavedMatch() {
+  const s = STORAGE.get('fcg_match_v1', null);
+  if (!s || !Array.isArray(s.players) || s.players.length !== 2) return null;
+  if (!s.players[0].slots || !Array.isArray(s.players[0].hand) || !Array.isArray(s.players[0].deck)) return null;
+  if (!s.log) s.log = [];
+  if (typeof s.logSeq !== 'number') s.logSeq = maxLogN(s) + 1;
+  return s;
+}
+
+/* ---------------- Match lifecycle ---------------- */
+function startNewMatch(opts) {
+  aiToken++; aiRunning = false;
+  undoStack = [];
+  ui.sel = null; ui.inspect = null;
+  lastLogN = 0;
+  lastConfig = {
+    p1Name: opts.p1Name, p2Name: opts.p2Name, mode: opts.mode, format: opts.format,
+    p1Deck: opts.p1Deck.slice(), p2Deck: opts.p2Deck.slice(),
+  };
+  state = E.createMatch(opts);
+  ui.gameOverFor = null;
+  closeModal();
+  renderAll();
+  saveMatch();
+  maybeRunAI();
+}
+
+function rematch() {
+  if (!lastConfig) {
+    const p1 = deckById(settings.p1DeckId), p2 = deckById(settings.p2DeckId);
+    if (!state || !p1 || !p2) { openNewMatchModal(); return; }
+    lastConfig = {
+      p1Name: state.players[0].name, p2Name: state.players[1].name,
+      mode: state.mode, format: state.format,
+      p1Deck: p1.deck.slice(), p2Deck: p2.deck.slice(),
+    };
+  }
+  startNewMatch({
+    p1Name: lastConfig.p1Name, p2Name: lastConfig.p2Name, mode: lastConfig.mode, format: lastConfig.format,
+    p1Deck: lastConfig.p1Deck, p2Deck: lastConfig.p2Deck,
+  });
+}
+
+function toggleFormat() {
+  const cur = state ? state.format : settings.format;
+  const next = cur === 'limited' ? 'standard' : 'limited';
+  settings.format = next;
+  saveSettings();
+  if (state) state.format = next;
+  if (ui.editor) ui.editor.format = next;
+  toast(next === 'limited' ? 'Limited Credits: 30–50 cards · max 55 credits' : 'Standard: 40–50 cards · max 3 copies per name');
+  SFX.beep();
+  saveMatch();
+  if (ui.modal === 'newmatch' || ui.modal === 'editor') refreshOpenModal();
+  else renderAll();
+}
+
+/* ---------------- Post-action pipeline ---------------- */
+function afterAction() {
+  renderAll();
+  saveMatch();
+  maybeRunAI();
+}
+
+/* ---------------- Selection & playing ---------------- */
+function selectHandCard(index) {
+  if (!state || !isHumanTurn()) { toast('Not your turn'); SFX.error(); return; }
+  const viewer = handViewer();
+  if (viewer !== state.active) { toast('Not your turn'); SFX.error(); return; }
+  const pl = state.players[state.active];
+  const cid = pl.hand[index];
+  if (cid == null) return;
+  const card = E.getCard(cid);
+  if (!card) return;
+  if (ui.sel && ui.sel.type === 'hand' && ui.sel.index === index) {
+    // Second tap: deselect and inspect instead
+    ui.sel = null;
+    ui.inspect = { cardId: cid, handIndex: index };
+    SFX.click();
+    renderAll();
+    return;
+  }
+  if (card.power == null) {
+    ui.sel = null;
+    ui.inspect = { cardId: cid, handIndex: index };
+    SFX.error();
+    renderAll();
+    toast('This card cannot be played normally — resolve it via effects or manual adjudication.');
+    return;
+  }
+  ui.sel = { type: 'hand', index, cardId: cid };
+  ui.inspect = null; // keep the board unobstructed while targeting
+  SFX.softBeep();
+  renderAll();
+}
+
+function tryPlayFromHand(index, zone, targetUid) {
+  if (!state || !isHumanTurn()) { toast('Not your turn'); SFX.error(); return false; }
+  const pl = state.players[state.active];
+  const cid = pl.hand[index];
+  const card = E.getCard(cid);
+  if (!card) return false;
+  if (card.power == null) { toast('This card cannot be played normally.'); SFX.error(); return false; }
+  const allowed = E.allowedZones(card);
+  if (allowed.includes('attach')) zone = 'attach';
+  pushUndo();
+  const res = E.playCard(state, state.active, index, zone, { targetUid });
+  if (!res.ok) {
+    undoStack.pop();
+    toast(res.error || 'Cannot play there.');
+    SFX.error();
+    return false;
+  }
+  ui.sel = null;
+  ui.inspect = { cardId: res.inst.cardId, uid: res.inst.uid };
+  afterAction();
+  return true;
+}
+
+function toggleAttackMode(uid) {
+  if (!state || !isHumanTurn()) return;
+  const inst = E.findInstByUid(state, uid);
+  if (!inst) return;
+  if (ui.sel && ui.sel.type === 'attacker' && ui.sel.uid === uid) {
+    ui.sel = null; renderAll(); return;
+  }
+  if (!E.canAttack(state, inst)) { toast('This card cannot attack right now.'); SFX.error(); return; }
+  ui.sel = { type: 'attacker', uid };
+  ui.inspect = { cardId: inst.cardId, uid };
+  SFX.softBeep();
+  renderAll();
+}
+
+function doAttack(lane) {
+  if (!state || !isHumanTurn() || !ui.sel || ui.sel.type !== 'attacker') return;
+  const uid = ui.sel.uid;
+  pushUndo();
+  const res = E.resolveAttack(state, uid, lane);
+  if (!res.ok) { undoStack.pop(); toast(res.error || 'Attack failed'); SFX.error(); return; }
+  ui.sel = null;
+  const inst = E.findInstByUid(state, uid);
+  ui.inspect = inst ? { cardId: inst.cardId, uid: inst.uid } : null;
+  afterAction();
+}
+
+function attemptAbility(uid, clauseIdx, targetUid) {
+  if (!state || !isHumanTurn()) return;
+  const inst = E.findInstByUid(state, uid);
+  if (!inst) return;
+  pushUndo();
+  const res = E.activateAbility(state, state.active, uid, clauseIdx, targetUid ? { targetUid } : {});
+  if (res.needsTarget) {
+    undoStack.pop();
+    ui.sel = { type: 'abilityTarget', sourceUid: uid, clauseIdx, validUids: res.validUids };
+    ui.inspect = { cardId: inst.cardId, uid };
+    toast('Choose a highlighted card to target.');
+    SFX.softBeep();
+    renderAll();
+    return;
+  }
+  if (res.needsManual) {
+    undoStack.pop();
+    openResolveModal(uid, clauseIdx);
+    return;
+  }
+  if (!res.ok) {
+    undoStack.pop();
+    toast(res.error || 'Cannot use that ability.');
+    SFX.error();
+    return;
+  }
+  ui.sel = null;
+  afterAction();
+}
+
+function onEndTurn() {
+  if (!state || !isHumanTurn()) return;
+  pushUndo();
+  ui.sel = null;
+  E.endTurn(state, false);
+  afterAction();
+}
+
+/* ---------------- Board click handling ---------------- */
+function handleInstClick(inst, zoneEl) {
+  if (ui.sel && ui.sel.type === 'abilityTarget') {
+    if (ui.sel.validUids.includes(inst.uid)) {
+      attemptAbility(ui.sel.sourceUid, ui.sel.clauseIdx, inst.uid);
+    } else {
+      ui.sel = null;
+      toast('Invalid target — cancelled.');
+      renderAll();
+    }
+    return;
+  }
+  if (ui.sel && ui.sel.type === 'attacker') {
+    if (inst.owner !== state.active && E.LANES.includes(inst.zone)) { doAttack(inst.zone); return; }
+    if (ui.sel.uid === inst.uid) { toggleAttackMode(inst.uid); return; }
+    ui.sel = null;
+    ui.inspect = { cardId: inst.cardId, uid: inst.uid };
+    renderAll();
+    return;
+  }
+  if (ui.sel && ui.sel.type === 'hand') {
+    const card = E.getCard(ui.sel.cardId);
+    const allowed = E.allowedZones(card);
+    if (allowed.includes('attach')) {
+      if (inst.owner === state.active && inst.zone !== 'wearable') {
+        tryPlayFromHand(ui.sel.index, 'attach', inst.uid);
+        return;
+      }
+      toast('Choose one of your own characters to wear this Costume.');
+      return;
+    }
+    if (zoneEl && inst.owner === state.active) {
+      const zone = inst.zone;
+      if (allowed.includes(zone)) {
+        toast(`${E.ZONE_LABEL[zone]} is occupied.`);
+        SFX.error();
+        return;
+      }
+    }
+    // Clicking any card while holding a play selection inspects it and cancels selection
+    ui.sel = null;
+    ui.inspect = { cardId: inst.cardId, uid: inst.uid };
+    renderAll();
+    return;
+  }
+  ui.inspect = { cardId: inst.cardId, uid: inst.uid };
+  SFX.click();
+  renderAll();
+}
+
+function handleZoneClick(p, zone) {
+  if (ui.sel && ui.sel.type === 'attacker') {
+    if (p !== state.active && E.LANES.includes(zone)) { doAttack(zone); return; }
+    ui.sel = null;
+    renderAll();
+    return;
+  }
+  if (ui.sel && ui.sel.type === 'abilityTarget') {
+    ui.sel = null;
+    toast('Target selection cancelled.');
+    renderAll();
+    return;
+  }
+  if (ui.sel && ui.sel.type === 'hand') {
+    const owner = state.active;
+    if (p !== owner) { toast("That's your opponent's zone."); SFX.error(); return; }
+    const card = E.getCard(ui.sel.cardId);
+    const allowed = E.allowedZones(card);
+    if (allowed.includes('attach')) {
+      toast('Choose one of your characters on the map to wear this Costume.');
+      SFX.error();
+      return;
+    }
+    if (!allowed.includes(zone)) {
+      toast(`${card.name} cannot be played to ${E.ZONE_LABEL[zone]}.`);
+      SFX.error();
+      return;
+    }
+    tryPlayFromHand(ui.sel.index, zone, null);
+  }
+}
+
+function onBoardClick(e) {
+  if (!state) return;
+  ui.hoverOpened = false;
+  if (e.target.closest('#end-turn-btn')) { onEndTurn(); return; }
+  const pileEl = e.target.closest('.pile-btn');
+  if (pileEl) { openPileModal(parseInt(pileEl.getAttribute('data-owner'), 10), pileEl.getAttribute('data-pile')); return; }
+  const cardEl = e.target.closest('.mini-card');
+  const zoneEl = e.target.closest('[data-zone][data-owner]');
+  if (cardEl && cardEl.dataset.uid) {
+    const inst = E.findInstByUid(state, cardEl.dataset.uid);
+    if (inst) { handleInstClick(inst, zoneEl); return; }
+  }
+  if (zoneEl) {
+    handleZoneClick(parseInt(zoneEl.getAttribute('data-owner'), 10), zoneEl.getAttribute('data-zone'));
+  }
+}
+
+function onHandClick(e) {
+  if (!state) return;
+  ui.hoverOpened = false;
+  const el = e.target.closest('.hand-card');
+  if (!el) return;
+  if (el.classList.contains('disabled')) { toast('Not your turn'); SFX.error(); return; }
+  const idx = parseInt(el.getAttribute('data-hand-index'), 10);
+  selectHandCard(idx);
+}
+
+/* ---------------- Hover inspection (mouse only) ---------------- */
+let hoverTimer = null;
+function onBoardHover(e) {
+  if (!state) return;
+  if (e.type === 'mouseout') {
+    clearTimeout(hoverTimer);
+    if (ui.hoverOpened) {
+      const to = e.relatedTarget;
+      if (to && to.closest && to.closest('.mini-card, .hand-card')) return;
+      ui.hoverOpened = false;
+      ui.inspect = null;
+      renderInspector();
+    }
+    return;
+  }
+  if (ui.sel) return;
+  const el = e.target.closest('.mini-card, .hand-card');
+  clearTimeout(hoverTimer);
+  if (!el) return;
+  if (ui.inspect && !ui.hoverOpened) return; // don't override a click-opened inspector
+  hoverTimer = setTimeout(() => {
+    if (ui.sel) return;
+    if (el.classList.contains('hand-card')) {
+      const viewer = handViewer();
+      const idx = parseInt(el.getAttribute('data-hand-index'), 10);
+      const cid = state.players[viewer].hand[idx];
+      if (cid) { ui.inspect = { cardId: cid, handIndex: idx }; ui.hoverOpened = true; renderInspector(); }
+    } else if (el.dataset.uid) {
+      const inst = E.findInstByUid(state, el.dataset.uid);
+      if (inst) { ui.inspect = { cardId: inst.cardId, uid: inst.uid }; ui.hoverOpened = true; renderInspector(); }
+    }
+  }, 420);
+}
+
+/* ---------------- Drag & drop (optional, pointer enhancement) ---------------- */
+function clearDropHints() {
+  document.querySelectorAll('.dragover').forEach(el => el.classList.remove('dragover'));
+}
+
+function onDragStart(e) {
+  const el = e.target.closest && e.target.closest('.hand-card');
+  if (!el || el.classList.contains('disabled')) { e.preventDefault(); return; }
+  const idx = parseInt(el.getAttribute('data-hand-index'), 10);
+  ui.drag = { index: idx };
+  el.classList.add('dragging');
+  try { e.dataTransfer.setData('text/plain', String(idx)); e.dataTransfer.effectAllowed = 'move'; } catch (err) { /* ignore */ }
+}
+
+function onDragEnd(e) {
+  const el = e.target.closest && e.target.closest('.hand-card');
+  if (el) el.classList.remove('dragging');
+  ui.drag = null;
+  clearDropHints();
+}
+
+function dropTargetInfo(e) {
+  const zoneEl = e.target.closest && e.target.closest('[data-zone][data-owner]');
+  if (!zoneEl) return null;
+  const p = parseInt(zoneEl.getAttribute('data-owner'), 10);
+  const zone = zoneEl.getAttribute('data-zone');
+  const cardEl = e.target.closest('.mini-card');
+  const uid = cardEl && cardEl.dataset.uid ? cardEl.dataset.uid : null;
+  return { p, zone, uid, zoneEl };
+}
+
+function onDragOver(e) {
+  if (!state || !isHumanTurn() || !ui.drag) return;
+  const info = dropTargetInfo(e);
+  clearDropHints();
+  if (!info || info.p !== state.active) return;
+  const card = E.getCard(state.players[state.active].hand[ui.drag.index]);
+  if (!card) return;
+  const allowed = E.allowedZones(card);
+  let ok = false;
+  if (allowed.includes('attach')) ok = !!(info.uid && (() => { const i = E.findInstByUid(state, info.uid); return i && i.owner === state.active && i.zone !== 'wearable'; })());
+  else if (info.uid && info.zone !== 'offMap' && info.zone !== 'persistent') ok = false;
+  else ok = allowed.includes(info.zone);
+  if (ok) {
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'move'; } catch (err) { /* ignore */ }
+    info.zoneEl.classList.add('dragover');
+  }
+}
+
+function onDrop(e) {
+  if (!state || !isHumanTurn() || !ui.drag) return;
+  const info = dropTargetInfo(e);
+  clearDropHints();
+  const idx = ui.drag.index;
+  ui.drag = null;
+  if (!info || info.p !== state.active) return;
+  e.preventDefault();
+  const card = E.getCard(state.players[state.active].hand[idx]);
+  if (!card) return;
+  const allowed = E.allowedZones(card);
+  if (allowed.includes('attach')) {
+    if (info.uid) {
+      const host = E.findInstByUid(state, info.uid);
+      if (host && host.owner === state.active && host.zone !== 'wearable') tryPlayFromHand(idx, 'attach', host.uid);
+      else toast('Costumes must be dropped onto one of your characters.');
+    } else toast('Drop the Costume onto one of your characters.');
+    return;
+  }
+  if (info.uid && info.zone !== 'offMap' && info.zone !== 'persistent') { toast(`${E.ZONE_LABEL[info.zone]} is occupied.`); SFX.error(); return; }
+  tryPlayFromHand(idx, info.zone, null);
+}
+
+/* ---------------- AI loop ---------------- */
+function maybeRunAI() {
+  if (!state || state.phase !== 'playing' || state.winner !== null) return;
+  const pl = state.players[state.active];
+  if (!pl || !pl.isAI) return;
+  if (aiRunning) return;
+  aiRunning = true;
+  const token = ++aiToken;
+  const tick = () => {
+    if (token !== aiToken) return;
+    if (!state || state.phase !== 'playing' || state.winner !== null || !state.players[state.active].isAI) {
+      aiRunning = false; renderAll(); return;
+    }
+    let r;
+    try { r = E.aiStep(state); }
+    catch (err) { console.error('AI error', err); r = { done: true, action: 'error' }; }
+    if (r.done) {
+      aiRunning = false;
+      if (state.phase === 'playing' && state.players[state.active].isAI) E.endTurn(state, false);
+      renderAll();
+      saveMatch();
+      return;
+    }
+    renderAll();
+    saveMatch();
+    if (state.phase === 'playing' && state.winner === null && state.players[state.active].isAI) {
+      setTimeout(tick, 700);
+    } else {
+      aiRunning = false;
+      renderAll();
+      saveMatch();
+    }
+  };
+  setTimeout(tick, 560);
+}
