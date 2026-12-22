@@ -4,6 +4,10 @@ A complete, offline-first tabletop simulator for **Fredbear's Card Gallery V3**,
 self-contained HTML app (`index.html`, embedded CSS + JS + fonts + card data) with real card art mirrored
 locally from `https://fcg-cards-k3x8.vercel.app/`, and installable as a standalone PWA.
 
+## Live Demo
+
+[**Play FCG V3**](https://animeking138.github.io/fcg-v3-simulator/)
+
 ## Deliverables
 
 | Path | What it is |
