@@ -62,6 +62,9 @@ function startNewMatch(opts) {
   aiToken++; aiRunning = false;
   undoStack = [];
   ui.sel = null; ui.inspect = null;
+  ui.chatOpen = false; ui.chatUnread = 0;
+  ui.ingameMenuOpen = false;
+  ui.historyPushed = false;
   lastLogN = 0;
   lastConfig = {
     p1Name: opts.p1Name, p2Name: opts.p2Name, mode: opts.mode, format: opts.format,
@@ -69,10 +72,40 @@ function startNewMatch(opts) {
   };
   state = E.createMatch(opts);
   ui.gameOverFor = null;
-  closeModal();
+  ui.chatSeenN = maxLogN(state);
+  ui.lastGauge = state.gauge;
+  ui.lastHealth = state.health;
+  closeModal(true);
+  showScreen('match');
   renderAll();
   saveMatch();
   maybeRunAI();
+}
+
+function continueMatch() {
+  if (!state) state = loadSavedMatch();
+  if (!state) { toast('No saved match to continue.'); SFX.error(); renderMenu(); return; }
+  ui.sel = null; ui.inspect = null;
+  ui.chatOpen = false; ui.ingameMenuOpen = false;
+  ui.gameOverFor = null;
+  lastLogN = maxLogN(state);
+  ui.chatSeenN = maxLogN(state);
+  closeModal(true);
+  SFX.click();
+  showScreen('match');
+  renderAll();
+  maybeRunAI();
+}
+
+function goToMenu() {
+  aiToken++; aiRunning = false;
+  ui.sel = null; ui.inspect = null;
+  ui.chatOpen = false; ui.ingameMenuOpen = false;
+  closeModal(true);
+  if (state) saveMatch();
+  SFX.click();
+  showScreen('menu');
+  renderMenu();
 }
 
 function rematch() {
@@ -100,9 +133,11 @@ function toggleFormat() {
   if (ui.editor) ui.editor.format = next;
   toast(next === 'limited' ? 'Limited Credits: 30–50 cards · max 55 credits' : 'Standard: 40–50 cards · max 3 copies per name');
   SFX.beep();
-  saveMatch();
-  if (ui.modal === 'newmatch' || ui.modal === 'editor') refreshOpenModal();
-  else renderAll();
+  if (state) saveMatch();
+  if (['newmatch', 'editor', 'settings'].includes(ui.modal)) refreshOpenModal();
+  else if (ui.screen === 'match' && state) renderAll();
+  else renderMenu();
+  syncToolbar();
 }
 
 /* ---------------- Post-action pipeline ---------------- */
@@ -114,22 +149,33 @@ function afterAction() {
 
 /* ---------------- Selection & playing ---------------- */
 function selectHandCard(index) {
-  if (!state || !isHumanTurn()) { toast('Not your turn'); SFX.error(); return; }
+  if (!state) return;
   const viewer = handViewer();
-  if (viewer !== state.active) { toast('Not your turn'); SFX.error(); return; }
-  const pl = state.players[state.active];
+  const pl = state.players[viewer];
+  if (!pl) return;
   const cid = pl.hand[index];
   if (cid == null) return;
   const card = E.getCard(cid);
   if (!card) return;
-  if (ui.sel && ui.sel.type === 'hand' && ui.sel.index === index) {
-    // Second tap: deselect and inspect instead
+
+  // Tapping an already-selected card deselects it and closes the inspector.
+  if (ui.sel && ui.sel.type === 'hand' && ui.sel.index === index && state.active === viewer) {
+    ui.sel = null;
+    ui.inspect = null;
+    SFX.click();
+    renderAll();
+    return;
+  }
+
+  const canAct = state.phase === 'playing' && isHumanTurn() && state.active === viewer;
+  if (!canAct) {
     ui.sel = null;
     ui.inspect = { cardId: cid, handIndex: index };
     SFX.click();
     renderAll();
     return;
   }
+
   if (card.power == null) {
     ui.sel = null;
     ui.inspect = { cardId: cid, handIndex: index };
@@ -139,7 +185,7 @@ function selectHandCard(index) {
     return;
   }
   ui.sel = { type: 'hand', index, cardId: cid };
-  ui.inspect = null; // keep the board unobstructed while targeting
+  ui.inspect = { cardId: cid, handIndex: index };
   SFX.softBeep();
   renderAll();
 }
@@ -172,7 +218,10 @@ function toggleAttackMode(uid) {
   const inst = E.findInstByUid(state, uid);
   if (!inst) return;
   if (ui.sel && ui.sel.type === 'attacker' && ui.sel.uid === uid) {
-    ui.sel = null; renderAll(); return;
+    ui.sel = null;
+    SFX.click();
+    renderAll();
+    return;
   }
   if (!E.canAttack(state, inst)) { toast('This card cannot attack right now.'); SFX.error(); return; }
   ui.sel = { type: 'attacker', uid };
@@ -231,6 +280,19 @@ function onEndTurn() {
   afterAction();
 }
 
+function concedeMatch() {
+  if (!state || state.phase === 'gameover' || state.winner !== null) return;
+  const p = state.mode === 'hotseat' ? state.active : 0;
+  pushUndo();
+  const res = E.concede(state, p);
+  if (!res.ok) { undoStack.pop(); toast(res.error || 'Cannot concede.'); SFX.error(); return; }
+  ui.sel = null;
+  ui.inspect = null;
+  ui.ingameMenuOpen = false;
+  SFX.buzz();
+  afterAction();
+}
+
 /* ---------------- Board click handling ---------------- */
 function handleInstClick(inst, zoneEl) {
   if (ui.sel && ui.sel.type === 'abilityTarget') {
@@ -238,6 +300,7 @@ function handleInstClick(inst, zoneEl) {
       attemptAbility(ui.sel.sourceUid, ui.sel.clauseIdx, inst.uid);
     } else {
       ui.sel = null;
+      ui.inspect = { cardId: inst.cardId, uid: inst.uid };
       toast('Invalid target — cancelled.');
       renderAll();
     }
@@ -276,12 +339,20 @@ function handleInstClick(inst, zoneEl) {
     renderAll();
     return;
   }
+  // Toggle inspection off when clicking the same card again.
+  if (ui.inspect && ui.inspect.uid === inst.uid) {
+    ui.inspect = null;
+    SFX.click();
+    renderAll();
+    return;
+  }
   ui.inspect = { cardId: inst.cardId, uid: inst.uid };
   SFX.click();
   renderAll();
 }
 
 function handleZoneClick(p, zone) {
+  if (!state) return;
   if (ui.sel && ui.sel.type === 'attacker') {
     if (p !== state.active && E.LANES.includes(zone)) { doAttack(zone); return; }
     ui.sel = null;
@@ -310,13 +381,20 @@ function handleZoneClick(p, zone) {
       return;
     }
     tryPlayFromHand(ui.sel.index, zone, null);
+    return;
+  }
+  // Empty-board click closes the inspector / deselects.
+  if (ui.inspect || ui.sel) {
+    ui.sel = null;
+    ui.inspect = null;
+    renderAll();
   }
 }
 
 function onBoardClick(e) {
   if (!state) return;
-  ui.hoverOpened = false;
-  if (e.target.closest('#end-turn-btn')) { onEndTurn(); return; }
+  const endBtn = e.target.closest('#end-turn-btn');
+  if (endBtn) { onEndTurn(); return; }
   const pileEl = e.target.closest('.pile-btn');
   if (pileEl) { openPileModal(parseInt(pileEl.getAttribute('data-owner'), 10), pileEl.getAttribute('data-pile')); return; }
   const cardEl = e.target.closest('.mini-card');
@@ -327,51 +405,22 @@ function onBoardClick(e) {
   }
   if (zoneEl) {
     handleZoneClick(parseInt(zoneEl.getAttribute('data-owner'), 10), zoneEl.getAttribute('data-zone'));
+    return;
+  }
+  // Empty tabletop click: deselect and close inspector.
+  if (ui.sel || ui.inspect) {
+    ui.sel = null;
+    ui.inspect = null;
+    renderAll();
   }
 }
 
 function onHandClick(e) {
   if (!state) return;
-  ui.hoverOpened = false;
   const el = e.target.closest('.hand-card');
   if (!el) return;
-  if (el.classList.contains('disabled')) { toast('Not your turn'); SFX.error(); return; }
   const idx = parseInt(el.getAttribute('data-hand-index'), 10);
   selectHandCard(idx);
-}
-
-/* ---------------- Hover inspection (mouse only) ---------------- */
-let hoverTimer = null;
-function onBoardHover(e) {
-  if (!state) return;
-  if (e.type === 'mouseout') {
-    clearTimeout(hoverTimer);
-    if (ui.hoverOpened) {
-      const to = e.relatedTarget;
-      if (to && to.closest && to.closest('.mini-card, .hand-card')) return;
-      ui.hoverOpened = false;
-      ui.inspect = null;
-      renderInspector();
-    }
-    return;
-  }
-  if (ui.sel) return;
-  const el = e.target.closest('.mini-card, .hand-card');
-  clearTimeout(hoverTimer);
-  if (!el) return;
-  if (ui.inspect && !ui.hoverOpened) return; // don't override a click-opened inspector
-  hoverTimer = setTimeout(() => {
-    if (ui.sel) return;
-    if (el.classList.contains('hand-card')) {
-      const viewer = handViewer();
-      const idx = parseInt(el.getAttribute('data-hand-index'), 10);
-      const cid = state.players[viewer].hand[idx];
-      if (cid) { ui.inspect = { cardId: cid, handIndex: idx }; ui.hoverOpened = true; renderInspector(); }
-    } else if (el.dataset.uid) {
-      const inst = E.findInstByUid(state, el.dataset.uid);
-      if (inst) { ui.inspect = { cardId: inst.cardId, uid: inst.uid }; ui.hoverOpened = true; renderInspector(); }
-    }
-  }, 420);
 }
 
 /* ---------------- Drag & drop (optional, pointer enhancement) ---------------- */

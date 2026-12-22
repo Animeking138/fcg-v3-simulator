@@ -1,5 +1,6 @@
 /* ==========================================================================
-   FCG V3 — UI RENDERERS: gauge, health track, board, hand, inspector, log
+   FCG V3 — UI RENDERERS: tabletop board, hearts, memory gauge, hand fan,
+   inspector dock, chat/log, main menu
    ========================================================================== */
 
 function handViewer() {
@@ -56,89 +57,181 @@ function selectionContext() {
 
 function slotHtml(p, zone, ctx, attacker) {
   const pl = state.players[p];
-  const inst = pl.slots[zone];
   let targetable = false;
   let hint = '';
   let attackCls = '';
-  if (ctx.handCard && p === ctx.handOwner) {
-    if (ctx.handAllowed.includes('attach')) {
-      if (inst) targetable = true;
-    } else if (ctx.handAllowed.includes(zone) && !inst) {
+  let inner = '';
+  const letter = zone === 'leftHall' ? 'L' : zone === 'vent' ? 'V' : zone === 'rightHall' ? 'R' : 'O';
+
+  if (zone === 'offMap') {
+    if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('offMap')) targetable = true;
+    const list = pl.offMap || [];
+    inner = `<div class="zone-list">${list.map(x => instMiniHtml(x, {
+      small: true,
+      targetable: ctx.targetUids.has(x.uid),
+      selected: !!(ui.inspect && ui.inspect.uid === x.uid),
+    })).join('') || '<span class="zone-empty">EMPTY</span>'}</div>`;
+  } else {
+    const inst = pl.slots[zone];
+    if (ctx.handCard && p === ctx.handOwner) {
+      if (ctx.handAllowed.includes('attach')) {
+        if (inst) targetable = true;
+      } else if (ctx.handAllowed.includes(zone) && !inst) {
+        targetable = true;
+      }
+    }
+    if (attacker && isHumanTurn() && p !== state.active && E.LANES.includes(zone)) {
       targetable = true;
+      attackCls = 'attack-target';
+      const pv = E.previewAttack(state, attacker, zone);
+      if (pv.outcome === 'direct') hint = 'DIRECT HIT → -1 HP';
+      else {
+        const bn = pv.blocker && pv.blocker.inst ? E.cardName(pv.blocker.inst.cardId) : '?';
+        const word = pv.outcome === 'win' ? 'WIN' : pv.outcome === 'lose' ? 'LOSE' : 'TIE (both)';
+        hint = `${word} vs ${bn} · ${pv.jpA} vs ${pv.jpD} JP`;
+      }
     }
+    inner = inst ? instMiniHtml(inst, {
+      targetable: ctx.targetUids.has(inst.uid),
+      selected: !!(ui.inspect && ui.inspect.uid === inst.uid),
+    }) : '';
   }
-  if (attacker && isHumanTurn() && p !== state.active && E.LANES.includes(zone)) {
-    targetable = true;
-    attackCls = 'attack-target';
-    const pv = E.previewAttack(state, attacker, zone);
-    if (pv.outcome === 'direct') hint = 'DIRECT HIT → -1 HP';
-    else {
-      const bn = pv.blocker && pv.blocker.inst ? E.cardName(pv.blocker.inst.cardId) : '?';
-      const word = pv.outcome === 'win' ? 'WIN' : pv.outcome === 'lose' ? 'LOSE' : 'TIE (both)';
-      hint = `${word} vs ${bn} · ${pv.jpA} vs ${pv.jpD} JP`;
-    }
-  }
-  const inner = inst ? instMiniHtml(inst, {
-    targetable: ctx.targetUids.has(inst.uid),
-    selected: ui.inspect && ui.inspect.uid === inst.uid,
-  }) : '';
+
   return `<div class="slot ${zone} ${targetable ? 'targetable' : ''} ${attackCls}" data-zone="${zone}" data-owner="${p}">
+    <span class="slot-letter" aria-hidden="true">${letter}</span>
     <span class="slot-label">${esc(E.ZONE_LABEL[zone])}</span>
     ${inner}
     ${hint ? `<div class="preview-hint">${esc(hint)}</div>` : ''}
   </div>`;
 }
 
-function lanesHtml(p, order, ctx, attacker) {
-  return `<div class="lanes-row p${p + 1}">${order.map(z => slotHtml(p, z, ctx, attacker)).join('')}</div>`;
+function heartPathSvg() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.6-4.7-10.1-9.3C.2 8 2.4 4 6.2 4c2.1 0 3.9 1.2 5.8 3.4C14 5.2 15.7 4 17.8 4 21.6 4 23.8 8 22.1 11.7 19.6 16.3 12 21 12 21z"/></svg>';
 }
 
-function supportStripHtml(p, ctx) {
+function heartsRemaining(p) {
+  return p === 0 ? 6 + Math.min(0, state.health) : 6 - Math.max(0, state.health);
+}
+
+function heartsHtml(p) {
+  const rem = heartsRemaining(p);
+  const pl = state.players[p];
+  let hearts = '';
+  for (let i = 1; i <= 6; i++) {
+    const alive = i <= rem;
+    hearts += `<div class="heart ${alive ? 'alive' : 'lost'}" title="Heart ${i} — ${alive ? 'remaining' : 'lost'}" aria-label="Heart ${i} ${alive ? 'remaining' : 'lost'}">
+      ${heartPathSvg()}
+      <span class="heart-num">${i}</span>
+    </div>`;
+  }
+  return `<div class="corner-hearts ${rem <= 2 ? 'danger' : ''}" data-owner="${p}" aria-label="${esc(pl.name)} hearts: ${rem} of 6 remaining">
+    <div class="hearts-grid">${hearts}</div>
+    <div class="hearts-label">HEARTS ${rem}/6</div>
+  </div>`;
+}
+
+function pilesHtml(p, ctx) {
   const pl = state.players[p];
   const persTarget = !!(ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('persistent'));
-  const offTarget = !!(ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('offMap'));
-  const listHtml = (arr) => arr.map(x => instMiniHtml(x, { small: true, targetable: ctx.targetUids.has(x.uid) })).join('');
-  return `<div class="side-support">
-    <button class="stack-btn pile-btn" type="button" data-pile="deck" data-owner="${p}" title="View Deck"><b>${pl.deck.length}</b>DECK</button>
-    <button class="stack-btn pile-btn" type="button" data-pile="discard" data-owner="${p}" title="View Scrap / Discard"><b>${pl.discard.length}</b>SCRAP</button>
-    <button class="stack-btn pile-btn" type="button" data-pile="retired" data-owner="${p}" title="View Retired pile"><b>${pl.retired.length}</b>RETIRED</button>
-    <div class="hand-count" title="${esc(pl.name)}'s hand size"><b>${pl.hand.length}</b>HAND</div>
-    <div class="zone-block ${persTarget ? 'targetable' : ''}" data-zone="persistent" data-owner="${p}">
-      <div class="zone-label">Customizations (${pl.persistent.length})</div>
+  const listHtml = arr => arr.map(x => instMiniHtml(x, {
+    small: true,
+    targetable: ctx.targetUids.has(x.uid),
+    selected: !!(ui.inspect && ui.inspect.uid === x.uid),
+  })).join('');
+  return `<div class="corner-piles">
+    <div class="pile-stack">
+      <button class="stack-btn pile-btn pile-deck" type="button" data-pile="deck" data-owner="${p}" title="View Deck (${pl.deck.length})"><b>${pl.deck.length}</b>DECK</button>
+      <button class="stack-btn pile-btn pile-discard" type="button" data-pile="discard" data-owner="${p}" title="View Scrap / Discard (${pl.discard.length})"><b>${pl.discard.length}</b>SCRAP</button>
+      <button class="stack-btn pile-btn pile-retired" type="button" data-pile="retired" data-owner="${p}" title="View Retired pile (${pl.retired.length})"><b>${pl.retired.length}</b>RETIRED</button>
+    </div>
+    <div class="persistent-zone ${persTarget ? 'targetable' : ''}" data-zone="persistent" data-owner="${p}" title="Customizations / Persistent cards">
+      <div class="zone-label">CUSTOMIZATIONS (${pl.persistent.length})</div>
       <div class="zone-list ${persTarget ? 'targetable' : ''}">${listHtml(pl.persistent) || '<span class="zone-empty">—</span>'}</div>
     </div>
-    <div class="zone-block ${offTarget ? 'targetable' : ''}" data-zone="offMap" data-owner="${p}">
-      <div class="zone-label">Off-Map (${pl.offMap.length})</div>
-      <div class="zone-list ${offTarget ? 'targetable' : ''}">${listHtml(pl.offMap) || '<span class="zone-empty">—</span>'}</div>
-    </div>
+  </div>`;
+}
+
+function nameplateHtml(p) {
+  const pl = state.players[p];
+  const isActive = state.phase === 'playing' && state.active === p;
+  return `<div class="nameplate">
+    <span class="np-name">${isActive ? '<span class="np-turn" aria-hidden="true">▶</span> ' : ''}${esc(pl.name)}${pl.isAI ? ' <span class="np-tag">AI</span>' : ''}</span>
+    <span class="np-stats">${pl.hand.length} hand · ${pl.deck.length} deck · ${pl.discard.length} scrap</span>
   </div>`;
 }
 
 function sideHtml(p, ctx, attacker) {
   const pl = state.players[p];
-  const order = p === 0 ? ['leftHall', 'vent', 'rightHall', 'office'] : ['office', 'rightHall', 'vent', 'leftHall'];
   const isActive = state.phase === 'playing' && state.active === p;
+  const innerOrder = p === 0 ? ['leftHall', 'vent', 'rightHall'] : ['rightHall', 'vent', 'leftHall'];
+  const outerOrder = p === 0 ? ['offMap', 'office'] : ['office', 'offMap'];
+  const innerRow = `<div class="lane-row inner">${innerOrder.map(z => slotHtml(p, z, ctx, attacker)).join('')}</div>`;
+  const outerRow = `<div class="lane-row outer">${outerOrder.map(z => slotHtml(p, z, ctx, attacker)).join('')}</div>`;
+  const lanes = `<div class="lanes-area">${p === 0 ? innerRow + outerRow : outerRow + innerRow}</div>`;
+  const leftCorner = p === 0 ? heartsHtml(0) : pilesHtml(1, ctx);
+  const rightCorner = p === 0 ? pilesHtml(0, ctx) : heartsHtml(1);
   return `<section class="side side-p${p + 1} ${isActive ? 'active-side' : ''}" data-side="${p}" aria-label="${esc(pl.name)} board">
-    ${p === 1 ? supportStripHtml(1, ctx) + lanesHtml(1, order, ctx, attacker) : lanesHtml(0, order, ctx, attacker) + supportStripHtml(0, ctx)}
+    ${nameplateHtml(p)}
+    ${leftCorner}
+    ${lanes}
+    ${rightCorner}
   </section>`;
 }
 
-function turnStripHtml() {
+function gaugeCellsHtml() {
+  let html = '';
+  for (let pos = -10; pos <= 10; pos++) {
+    let cls = 'gauge-cell';
+    if (pos === 0) cls += ' zero';
+    if (pos < 0 && pos >= state.gauge) cls += ' on p1';
+    if (pos > 0 && pos <= state.gauge) cls += ' on p2';
+    const tip = pos < 0 ? `${Math.abs(pos) * 10}% ${state.players[0].name}` : pos > 0 ? `${pos * 10}% ${state.players[1].name}` : '0%';
+    html += `<div class="${cls}" title="${esc(tip)}"></div>`;
+  }
+  html += `<div class="gauge-marker" style="left:${((state.gauge + 10) / 20) * 100}%"></div>`;
+  return html;
+}
+
+function centerDividerHtml() {
+  const p1 = state.players[0], p2 = state.players[1];
+  const pct = E.gaugePct(state.gauge);
   let info = '';
   let btn = '';
   if (state.phase === 'mulligan') {
     const p = state.mulliganQueue[0];
-    info = `MULLIGAN — <span class="${p === 0 ? 'p1' : 'p2'}">${esc(E.pName(state, p))}</span> is choosing an opening hand`;
+    info = `MULLIGAN — <span class="${p === 0 ? 'p1' : 'p2'}">${esc(E.pName(state, p))}</span> CHOOSING`;
   } else if (state.phase === 'gameover') {
     const cls = state.winner === 0 ? 'p1' : 'p2';
-    info = `GAME OVER — <span class="${cls}">${esc(E.pName(state, state.winner))}</span> WINS (${state.winReason === 'deck-out' ? 'deck-out' : 'health'})`;
+    const reason = state.winReason === 'deck-out' ? 'DECK-OUT' : state.winReason === 'concede' ? 'CONCESSION' : 'HEALTH';
+    info = `GAME OVER — <span class="${cls}">${esc(E.pName(state, state.winner))}</span> WINS (${reason})`;
   } else {
     const pl = state.players[state.active];
     const cls = state.active === 0 ? 'p1' : 'p2';
     info = `TURN ${state.turn} · <span class="${cls}">${esc(pl.name)}</span> · ${pl.isAI ? 'AI THINKING…' : 'MAIN PHASE'}`;
     btn = `<button id="end-turn-btn" class="btn primary" type="button" ${isHumanTurn() ? '' : 'disabled'}>End Turn</button>`;
   }
-  return `<div id="turn-strip"><span id="turn-info">${info}</span>${btn}</div>`;
+  const lev = state.gauge < 0
+    ? `P1 leverage: ${Math.abs(pct)}%`
+    : state.gauge > 0
+      ? `P2 leverage: ${Math.abs(pct)}%`
+      : 'Neutral: 0%';
+  const deckCounts = `${p1.name}: ${p1.deck.length} deck / ${p1.hand.length} hand  ·  ${p2.name}: ${p2.deck.length} deck / ${p2.hand.length} hand`;
+  return `<div class="center-divider">
+    <div class="turn-box">
+      <span id="turn-info">${info}</span>
+      ${btn}
+    </div>
+    <div class="memory-box">
+      <div class="gauge-top">
+        <span id="gauge-left-label">100% ${esc(p1.name)}</span>
+        <span id="gauge-leverage">${esc(lev)}</span>
+        <span id="gauge-readout">${esc(E.fmtPct(pct))}</span>
+        <span id="gauge-right-label">${esc(p2.name)} 100%</span>
+      </div>
+      <div class="gauge-track" id="gauge-track">${gaugeCellsHtml()}</div>
+      <div class="power-info"><span id="deck-counts">${esc(deckCounts)}</span></div>
+    </div>
+  </div>`;
 }
 
 function renderBoard() {
@@ -149,90 +242,106 @@ function renderBoard() {
     attacker = E.findInstByUid(state, ui.sel.uid);
     if (!attacker || !E.canAttack(state, attacker)) { attacker = null; ui.sel = null; }
   }
-  $('board').innerHTML = sideHtml(1, ctx, attacker) + turnStripHtml() + sideHtml(0, ctx, attacker);
+  const board = $('board');
+  if (!board) return;
+  board.innerHTML = sideHtml(1, ctx, attacker) + centerDividerHtml() + sideHtml(0, ctx, attacker);
 }
 
 function renderGauge() {
+  if (!state) return;
   const track = $('gauge-track');
   if (!track) return;
-  let html = '';
-  for (let pos = -10; pos <= 10; pos++) {
-    let cls = 'gauge-cell';
-    if (pos === 0) cls += ' zero';
-    if (pos < 0 && pos >= state.gauge) cls += ' on p1';
-    if (pos > 0 && pos <= state.gauge) cls += ' on p2';
-    const tip = pos < 0 ? `${Math.abs(pos) * 10}% P1` : pos > 0 ? `${pos * 10}% P2` : '0%';
-    html += `<div class="${cls}" title="${tip}"></div>`;
-  }
-  html += `<div class="gauge-marker" style="left:${((state.gauge + 10) / 20) * 100}%"></div>`;
-  track.innerHTML = html;
+  track.innerHTML = gaugeCellsHtml();
   const pct = E.gaugePct(state.gauge);
-  $('gauge-readout').textContent = E.fmtPct(pct);
+  const readout = $('gauge-readout');
+  if (readout) readout.textContent = E.fmtPct(pct);
   const lev = $('gauge-leverage');
-  if (state.gauge < 0) lev.textContent = `P1 leverage: ${Math.abs(pct)}%`;
-  else if (state.gauge > 0) lev.textContent = `P2 leverage: ${Math.abs(pct)}%`;
-  else lev.textContent = 'Neutral: 0%';
-  const p1 = state.players[0], p2 = state.players[1];
-  $('deck-counts').textContent = `${p1.name}: ${p1.deck.length} deck / ${p1.hand.length} hand  ·  ${p2.name}: ${p2.deck.length} deck / ${p2.hand.length} hand`;
-  $('gauge-left-label').textContent = `100% ${p1.name}`;
-  $('gauge-right-label').textContent = `${p2.name} 100%`;
-}
-
-function renderHealth() {
-  const el = $('health-track');
-  if (!el) return;
-  let pips = '';
-  for (let v = 6; v >= -6; v--) {
-    let cls = 'health-pip';
-    if (v > 0) cls += ' pos';
-    else if (v < 0) cls += ' neg';
-    else cls += ' zero';
-    if (Math.abs(v) >= 5) cls += ' danger';
-    pips += `<div class="${cls}">${v > 0 ? '+' + v : v}</div>`;
+  if (lev) {
+    if (state.gauge < 0) lev.textContent = `P1 leverage: ${Math.abs(pct)}%`;
+    else if (state.gauge > 0) lev.textContent = `P2 leverage: ${Math.abs(pct)}%`;
+    else lev.textContent = 'Neutral: 0%';
   }
-  const top = ((6 - state.health) / 12) * 100;
-  el.innerHTML = `<div class="health-title">HEALTH</div>
-    <div class="health-loss p2">▲ P2 LOSS (+6)</div>
-    <div class="health-inner">
-      <div class="health-pips">${pips}<div class="health-marker" style="top:${top}%">${E.fmtSigned(state.health)}</div></div>
-    </div>
-    <div class="health-loss p1">P1 LOSS (-6) ▼</div>`;
+  const p1 = state.players[0], p2 = state.players[1];
+  const dc = $('deck-counts');
+  if (dc) dc.textContent = `${p1.name}: ${p1.deck.length} deck / ${p1.hand.length} hand  ·  ${p2.name}: ${p2.deck.length} deck / ${p2.hand.length} hand`;
+  const gl = $('gauge-left-label'), gr = $('gauge-right-label');
+  if (gl) gl.textContent = `100% ${p1.name}`;
+  if (gr) gr.textContent = `${p2.name} 100%`;
 }
 
-function handCardHtml(cardId, index, selected, disabled, small) {
+function handCardHtml(cardId, index, selected, disabled, small, inspected) {
   const card = E.getCard(cardId);
   if (!card) return '';
   const tags = E.keywordTags(card).slice(0, 4);
   const cls = ['hand-card'];
   if (selected) cls.push('selected');
+  else if (inspected) cls.push('inspecting');
   if (disabled) cls.push('disabled');
-  return `<div class="${cls.join(' ')}" data-hand-index="${index}" draggable="${disabled ? 'false' : 'true'}" title="${esc(card.name)}">
+  if (small) cls.push('small');
+  return `<div class="${cls.join(' ')}" data-hand-index="${index}" draggable="${disabled ? 'false' : 'true'}" title="${esc(card.name)}" aria-label="${esc(card.name)}">
     ${cardArtHtml(card)}
+    <div class="hand-name-label">${esc(card.name)}</div>
     ${tags.length ? `<div class="hand-kw">${tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
     <div class="name-bar">${esc(card.name)}<small>${esc(cardTypeShort(card))} · ${powerText(card)} · JP ${jpText(card)}</small></div>
   </div>`;
 }
 
 function renderHand() {
+  if (!state) return;
   const viewer = handViewer();
   const pl = state.players[viewer];
   const label = $('hand-label');
-  const hint = $('hand-hint');
+  const countEl = $('hand-count');
+  const hint = $('hand-tip');
   const box = $('hand-cards');
+  if (!box) return;
   if (!pl) { box.innerHTML = ''; return; }
   const canAct = isHumanTurn() && state.active === viewer;
-  label.textContent = `Hand — ${pl.name} (${pl.hand.length})${state.phase === 'mulligan' ? ' · MULLIGAN' : ''}`;
-  if (state.phase === 'mulligan') hint.textContent = 'Choose to keep or take one optional mulligan';
-  else if (state.phase === 'gameover') hint.textContent = 'Match over — start a New Match or Undo';
-  else if (pl.isAI) hint.textContent = 'AI opponent is taking its turn…';
-  else if (!canAct) hint.textContent = 'Waiting for opponent…';
-  else if (ui.sel && ui.sel.type === 'hand') hint.textContent = 'Now tap a highlighted lane / zone (or a friendly character for Costumes) — or click again to cancel';
-  else if (ui.sel && ui.sel.type === 'attacker') hint.textContent = 'Choose a highlighted opponent lane to attack';
-  else if (ui.sel && ui.sel.type === 'abilityTarget') hint.textContent = 'Choose a highlighted card to target';
-  else hint.textContent = 'Tap a card to inspect/select · click-to-target or drag to a lane · hover to inspect';
-  box.innerHTML = pl.hand.map((cid, i) => handCardHtml(cid, i, !!(ui.sel && ui.sel.type === 'hand' && ui.sel.index === i), !canAct, false)).join('') ||
-    '<div class="insp-empty" style="color:#B8AE98">No cards in hand.</div>';
-  box.scrollLeft = box.scrollLeft;
+  const prevScroll = box.scrollLeft;
+  if (label) {
+    label.textContent = 'HAND';
+    label.title = `${pl.name}'s hand`;
+  }
+  if (countEl) countEl.textContent = String(pl.hand.length);
+  if (hint) {
+    if (state.phase === 'mulligan') hint.textContent = 'Choose keep or mulligan';
+    else if (state.phase === 'gameover') hint.textContent = 'Match over';
+    else if (pl.isAI) hint.textContent = 'AI opponent is taking its turn…';
+    else if (!canAct) hint.textContent = 'Waiting for opponent…';
+    else if (ui.sel && ui.sel.type === 'hand') hint.textContent = 'Tap a highlighted zone — or tap the card again to cancel';
+    else if (ui.sel && ui.sel.type === 'attacker') hint.textContent = 'Choose a highlighted opponent lane to attack';
+    else if (ui.sel && ui.sel.type === 'abilityTarget') hint.textContent = 'Choose a highlighted card to target';
+    else hint.textContent = 'Tap a card to inspect/select · drag to a lane';
+  }
+  const inspectedIdx = ui.inspect && ui.inspect.handIndex != null ? ui.inspect.handIndex : -1;
+  box.innerHTML = pl.hand.map((cid, i) => handCardHtml(
+    cid, i,
+    !!(ui.sel && ui.sel.type === 'hand' && ui.sel.index === i),
+    !canAct,
+    false,
+    !(ui.sel && ui.sel.type === 'hand' && ui.sel.index === i) && i === inspectedIdx
+  )).join('') || '<div class="hand-empty">No cards in hand.</div>';
+  box.scrollLeft = prevScroll;
+  computeHandFan(box);
+}
+
+function computeHandFan(box) {
+  if (!box) return;
+  const cards = box.querySelectorAll('.hand-card');
+  if (cards.length <= 1) {
+    box.style.setProperty('--fan-overlap', '0px');
+    return;
+  }
+  const cw = cards[0].getBoundingClientRect ? cards[0].getBoundingClientRect().width : 0;
+  const cardW = cw || 80;
+  const available = Math.max(120, box.clientWidth - 28);
+  const baseOverlap = -Math.round(cardW * 0.22);
+  let overlap = baseOverlap;
+  const fit = (available - cardW) / (cards.length - 1) - cardW;
+  if (fit < overlap) overlap = fit;
+  const minOverlap = -Math.round(cardW * 0.62);
+  if (overlap < minOverlap) overlap = minOverlap;
+  box.style.setProperty('--fan-overlap', `${Math.round(overlap)}px`);
 }
 
 /* ---------------- Inspector ---------------- */
@@ -261,12 +370,22 @@ function abilityLabel(cl, inst) {
 function renderInspector() {
   const el = $('inspector');
   if (!el) return;
-  const app = $('app');
   const insp = ui.inspect;
-  if (!insp) { el.classList.add('hidden'); el.innerHTML = ''; if (app) app.classList.remove('insp-open'); return; }
+  const ms = $('match-screen');
+  if (!insp || !state) {
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    if (ms) ms.classList.remove('insp-open');
+    return;
+  }
   const card = E.getCard(insp.cardId);
-  if (!card) { ui.inspect = null; el.classList.add('hidden'); el.innerHTML = ''; if (app) app.classList.remove('insp-open'); return; }
-  if (app) app.classList.toggle('insp-open', !ui.hoverOpened);
+  if (!card) {
+    ui.inspect = null;
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    if (ms) ms.classList.remove('insp-open');
+    return;
+  }
   const inst = insp.uid ? E.findInstByUid(state, insp.uid) : null;
   const a = E.analyzeCard(card);
   const human = isHumanTurn();
@@ -275,36 +394,53 @@ function renderInspector() {
   const live = inst ? {
     jp: E.effectiveJp(state, inst),
     base: card.jp == null ? 0 : card.jp,
-    kw: E.getKeywords(state, inst),
     status: inst.tapped ? 'Deactivated (Tapped)' : 'Active (Ready)',
   } : null;
 
-  let html = `<div class="insp-head"><h2>${esc(card.name)}</h2><button class="insp-close" id="insp-close" type="button" aria-label="Close inspector">✕</button></div>
-  <div class="insp-body">
-    ${cardArtHtml(card, 'insp-art')}
-    <div>
-      <span class="pill mustard">${esc(cardTypeShort(card))}</span>
-      ${card.rarity ? `<span class="pill">${esc(card.rarity)}</span>` : ''}
-      ${tags.map(t => `<span class="pill teal">${esc(t)}</span>`).join('')}
-      ${card.design ? `<span class="pill">${esc(card.design)}</span>` : ''}
-    </div>
-    <div class="insp-stats">
-      <div>Power: <b>${powerText(card)}</b></div>
-      <div>JP: <b>${live ? live.jp : jpText(card)}</b>${live && live.jp !== live.base ? ` <small>(base ${live.base})</small>` : ''}</div>
-      <div>Type: <b>${esc(card.type || '—')}</b></div>
-      <div>Zones: <b>${esc(zoneNamesFor(card))}</b></div>
-      <div>Set: <b>${esc(card.setId || '—')} #${esc(card.number || '—')}</b></div>
-      <div>Rarity: <b>${esc(card.rarity || '—')} (${E.creditCost(card)} cr)</b></div>
-    </div>`;
-
-  let liveHtml = '';
+  const counters = inst ? (inst.counters || {}) : {};
+  const cEntries = Object.keys(counters).filter(k => counters[k]).map(k => `${E.counterLabel(k)} ×${counters[k]}`);
+  const wearNames = inst ? (inst.wearables || []).map(w => E.cardName(w.cardId)) : [];
+  const stackNames = inst ? (inst.stacks || []).map(s => s.name || E.cardName(s.cardId)) : [];
+  const counterChips = [];
   if (inst) {
-    const counters = inst.counters || {};
-    const cEntries = Object.keys(counters).filter(k => counters[k]).map(k => `${E.counterLabel(k)} ×${counters[k]}`);
-    const wearNames = (inst.wearables || []).map(w => E.cardName(w.cardId));
-    const stackNames = (inst.stacks || []).map(s => s.name || E.cardName(s.cardId));
+    for (const k of Object.keys(counters)) {
+      if (!counters[k]) continue;
+      const cls = k === 'virus' ? 'purple' : k === 'light' ? 'mustard' : k === 'agony' ? 'crimson' : k === 'musicBox' ? 'teal' : '';
+      counterChips.push(`<span class="pill ${cls}">${esc(E.counterLabel(k))} ×${counters[k]}</span>`);
+    }
+    if (inst.jpCounters) counterChips.push(`<span class="pill">JP ${inst.jpCounters > 0 ? '+' : ''}${inst.jpCounters}</span>`);
+    if (wearNames.length) counterChips.push(`<span class="pill teal">Wearables ×${wearNames.length}</span>`);
+    if (stackNames.length) counterChips.push(`<span class="pill crimson">Stacks ×${stackNames.length}</span>`);
+  }
+
+  let html = `<div class="insp-head">
+      <span class="insp-kicker">CARD INSPECTOR</span>
+      <button class="insp-close" id="insp-close" type="button" aria-label="Close inspector">✕</button>
+    </div>
+    <div class="insp-body">
+      ${cardArtHtml(card, 'insp-art')}
+      <h2 class="insp-name">${esc(card.name)}</h2>
+      <div class="insp-meta">
+        <span class="pill mustard">${esc(cardTypeShort(card))}</span>
+        <span class="pill">${esc(card.setId || card.set || '—')}${card.number ? ' #' + esc(card.number) : ''}</span>
+        <span class="pill">${esc(card.rarity || '—')}</span>
+        ${card.design ? `<span class="pill">${esc(card.design)}</span>` : ''}
+      </div>
+      <div class="insp-chips">
+        <div class="chip"><span>POWER</span><b>${esc(powerText(card))}</b></div>
+        <div class="chip"><span>JP</span><b>${live ? live.jp : esc(jpText(card))}</b>${live && live.jp !== live.base ? `<small>base ${live.base}</small>` : ''}</div>
+        <div class="chip"><span>CREDIT</span><b>${E.creditCost(card)}</b></div>
+      </div>
+      ${counterChips.length ? `<div class="insp-counters">${counterChips.join('')}</div>` : ''}
+      <div class="insp-section"><h3>EFFECT</h3><div class="insp-effect">${highlightText(card.effect || '(No effect text.)')}</div></div>`;
+
+  if (tags.length) {
+    html += `<div class="insp-tags">${tags.map(t => `<span class="pill teal">${esc(t)}</span>`).join('')}</div>`;
+  }
+
+  if (inst) {
     const ctl = state.players[inst.owner];
-    liveHtml += `<div class="insp-section"><h3>LIVE STATE</h3>
+    html += `<div class="insp-section"><h3>LIVE STATE</h3>
       <div class="insp-live">
         <div class="row"><span>Controller</span><span>${esc(ctl ? ctl.name : '?')}</span></div>
         <div class="row"><span>Zone</span><span>${esc(E.ZONE_LABEL[inst.zone] || inst.zone)}</span></div>
@@ -317,9 +453,6 @@ function renderInspector() {
       </div></div>`;
   }
 
-  html += `<div class="insp-section"><h3>RULES TEXT</h3><div class="insp-effect">${highlightText(card.effect || '(No effect text.)')}</div></div>`;
-
-  // Trigger summary
   const autoLines = [];
   for (const cl of a.clauses) {
     if (cl.trigger === 'opt') continue;
@@ -329,9 +462,10 @@ function renderInspector() {
     html += `<div class="insp-section"><h3>AUTOMATIC TRIGGERS</h3><div class="insp-effect" style="font-weight:normal">${autoLines.join('<br>')}</div></div>`;
   }
 
-  // Actions
   const handSel = ui.sel && ui.sel.type === 'hand' && ui.sel.cardId === card.id;
   const handIndex = handSel ? ui.sel.index : -1;
+  const activeHand = state.players[state.active] ? state.players[state.active].hand : [];
+  const inspHandOk = insp.handIndex != null && human && activeHand[insp.handIndex] === card.id;
   let actionsHtml = `<div class="insp-section"><h3>ACTIONS</h3><div class="insp-abilities">`;
 
   if (handSel && human) {
@@ -344,8 +478,8 @@ function renderInspector() {
       }
     }
     actionsHtml += `<button class="btn ability-btn" type="button" data-deselect="1">Cancel selection</button>`;
-  } else if (ui.inspect && ui.inspect.handIndex != null && human && state.players[state.active].hand[ui.inspect.handIndex] === card.id) {
-    actionsHtml += `<button class="btn ability-btn" type="button" data-select-hand="${ui.inspect.handIndex}">Select this card to play</button>`;
+  } else if (inspHandOk && card.power != null) {
+    actionsHtml += `<button class="btn ability-btn" type="button" data-select-hand="${insp.handIndex}">Select this card to play</button>`;
   }
 
   if (inst && ownActive) {
@@ -368,6 +502,8 @@ function renderInspector() {
     actionsHtml += `<div class="insp-note">Opponent card — use manual adjudication below if an effect targets it.</div>`;
   } else if (inst && !human) {
     actionsHtml += `<div class="insp-note">Waiting for the active player.</div>`;
+  } else if (!inst && !handSel && !inspHandOk) {
+    actionsHtml += `<div class="insp-note">Inspect a card in your hand to select it, or tap a card on the board.</div>`;
   }
 
   if (human && inst && (ownActive || inst.owner !== state.active)) {
@@ -377,18 +513,29 @@ function renderInspector() {
   }
   actionsHtml += `</div></div>`;
   html += actionsHtml;
-  html += liveHtml;
+  html += `</div>`;
 
   el.innerHTML = html;
   el.classList.remove('hidden');
+  if (ms) ms.classList.add('insp-open');
 
   const closeBtn = el.querySelector('#insp-close');
-  if (closeBtn) closeBtn.addEventListener('click', () => { ui.inspect = null; renderInspector(); SFX.click(); });
+  if (closeBtn) closeBtn.addEventListener('click', () => {
+    ui.inspect = null;
+    ui.sel = null;
+    SFX.click();
+    renderAll();
+  });
   el.querySelectorAll('[data-quickplay]').forEach(b => b.addEventListener('click', () => {
     if (handIndex < 0) return;
     tryPlayFromHand(handIndex, b.getAttribute('data-quickplay'), null);
   }));
-  el.querySelectorAll('[data-deselect]').forEach(b => b.addEventListener('click', () => { ui.sel = null; renderAll(); }));
+  el.querySelectorAll('[data-deselect]').forEach(b => b.addEventListener('click', () => {
+    ui.sel = null;
+    ui.inspect = null;
+    SFX.click();
+    renderAll();
+  }));
   el.querySelectorAll('[data-select-hand]').forEach(b => b.addEventListener('click', () => {
     const idx = parseInt(b.getAttribute('data-select-hand'), 10);
     selectHandCard(idx);
@@ -406,43 +553,132 @@ function renderInspector() {
   }));
 }
 
-function renderLog() {
-  const panel = $('log-panel');
-  if (!panel) return;
-  panel.classList.toggle('collapsed', !ui.logOpen);
-  const toggle = $('log-toggle');
-  if (toggle) toggle.textContent = ui.logOpen ? 'ACTION LOG ▾' : 'ACTION LOG ▸';
-  const latest = $('log-latest');
-  if (latest) {
-    const last = state.log[state.log.length - 1];
-    latest.textContent = last ? last.text : '';
-    latest.className = `log-latest ${last ? esc(last.kind || 'info') : ''}`;
-  }
-  const body = $('log-body');
-  if (!body) return;
-  if (ui.logOpen) {
-    body.innerHTML = state.log.map(e => `<div class="log-entry ${esc(e.kind || 'info')}">${esc(e.text)}</div>`).join('');
-    body.scrollTop = body.scrollHeight;
-  }
+/* ---------------- Chat / action log ---------------- */
+function logSpeaker(e) {
+  if (!state || !state.players) return { who: 'sys', avatar: 'SYS', name: 'System' };
+  const t = String(e.text || '');
+  const p1 = state.players[0], p2 = state.players[1];
+  if (p1 && p1.name && t.indexOf(p1.name) === 0) return { who: 'p1', avatar: 'P1', name: p1.name };
+  if (p2 && p2.name && t.indexOf(p2.name) === 0) return { who: 'p2', avatar: 'P2', name: p2.name };
+  return { who: 'sys', avatar: 'SYS', name: 'System' };
 }
 
+function renderChat() {
+  const panel = $('chat-panel');
+  const tab = $('chat-tab');
+  const badge = $('chat-badge');
+  const body = $('chat-body');
+  if (!panel || !tab || !body) return;
+  const open = !!ui.chatOpen;
+  panel.classList.toggle('hidden', !open);
+  const ms = $('match-screen');
+  if (ms) ms.classList.toggle('chat-open', open);
+  tab.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (!state || !state.log) {
+    body.innerHTML = '';
+    if (badge) badge.classList.add('hidden');
+    return;
+  }
+  const maxN = maxLogN(state);
+  if (open) ui.chatSeenN = Math.max(ui.chatSeenN || 0, maxN);
+  const unread = state.log.filter(e => e.n > (ui.chatSeenN || 0)).length;
+  if (badge) {
+    badge.textContent = unread > 99 ? '99+' : String(unread);
+    badge.classList.toggle('hidden', unread <= 0 || open);
+  }
+  body.innerHTML = state.log.map(e => {
+    const sp = logSpeaker(e);
+    const kind = e.kind || 'info';
+    return `<div class="chat-row who-${sp.who} k-${esc(kind)}" data-log-n="${e.n}">
+      <div class="chat-avatar" aria-hidden="true">${sp.avatar}</div>
+      <div class="chat-main">
+        <div class="chat-meta"><b>${esc(sp.name)}</b><time>${esc(formatLogTime(e.ts))}</time></div>
+        <div class="chat-text">${esc(e.text)}</div>
+      </div>
+    </div>`;
+  }).join('');
+  if (open) body.scrollTop = body.scrollHeight;
+}
+
+/* ---------------- Toolbar / chrome sync ---------------- */
 function syncToolbar() {
   const fmt = state ? state.format : settings.format;
-  $('btn-format').textContent = fmt === 'limited' ? 'Format: Limited Credits' : 'Format: Standard';
-  $('btn-audio').textContent = SFX.muted ? 'Audio: Off' : 'Audio: On';
-  $('btn-undo').disabled = !undoStack.length;
+  const audioTxt = SFX.muted ? 'Audio: Off' : 'Audio: On';
+  const fmtTxt = fmt === 'limited' ? 'Format: Limited' : 'Format: Standard';
+  const ma = $('menu-audio-toggle');
+  if (ma) ma.textContent = audioTxt;
+  const mf = $('menu-format-toggle');
+  if (mf) mf.textContent = fmtTxt;
+  const gear = $('menu-gear');
+  if (gear) gear.setAttribute('aria-label', `Quick settings — ${audioTxt}, ${fmtTxt}`);
+  const undo = $('ingame-undo');
+  if (undo) undo.disabled = !undoStack.length;
+  const ia = $('ingame-audio');
+  if (ia) ia.textContent = audioTxt;
+  const menu = $('ingame-menu');
+  if (menu) menu.classList.toggle('hidden', !ui.ingameMenuOpen);
+  const btn = $('ingame-menu-btn');
+  if (btn) btn.setAttribute('aria-expanded', ui.ingameMenuOpen ? 'true' : 'false');
+  const sa = $('settings-audio');
+  if (sa) sa.textContent = audioTxt;
+  const sf = $('settings-format');
+  if (sf) sf.textContent = fmtTxt;
+}
+
+/* ---------------- Main menu ---------------- */
+function hasSavedMatch() {
+  return !!state || !!loadSavedMatch();
+}
+
+function renderMenu() {
+  const list = $('menu-list');
+  if (!list) return;
+  const saved = hasSavedMatch();
+  const items = [];
+  if (saved) items.push({ action: 'continue', label: 'Continue', icon: 'play', primary: true });
+  items.push({ action: 'new', label: 'New Match', icon: 'plus', primary: !saved });
+  items.push({ action: 'editor', label: 'Deck Editor', icon: 'editor' });
+  items.push({ action: 'presets', label: 'Preset Decks', icon: 'presets' });
+  items.push({ action: 'cards', label: 'Cards', icon: 'cards' });
+  items.push({ action: 'rules', label: 'Rules', icon: 'rules' });
+  items.push({ action: 'settings', label: 'Settings', icon: 'gear' });
+  list.innerHTML = items.map(it => `<button class="menu-item ${it.primary ? 'primary' : ''}" type="button" data-menu-action="${it.action}">
+    <span class="menu-item-left">${svgIcon(it.icon)}<span>${esc(it.label)}</span></span>
+    <span class="menu-item-arrow" aria-hidden="true">▸</span>
+  </button>`).join('');
+
+  const collage = $('menu-collage');
+  if (collage) {
+    const picks = ['Freddy Fazbear', 'Bonnie', 'Chica', 'Foxy'];
+    const rots = [-10, 5, -4, 9];
+    const cards = window.FCGCards || [];
+    collage.innerHTML = picks.map((name, i) => {
+      const c = cards.find(x => x.name === name && !x.altArt && x.image) || cards.find(x => x.name === name && x.image);
+      if (!c) return '';
+      return `<div class="collage-card" style="--rot:${rots[i]}deg"><img src="${esc(c.image)}" alt="" loading="lazy" draggable="false"></div>`;
+    }).join('');
+  }
+  const build = $('menu-build');
+  if (build) build.textContent = `v${APP_VERSION} · ${(window.FCGCards || []).length} CARDS · OFFLINE READY`;
+  const gear = $('menu-gear');
+  if (gear && !gear.firstChild) gear.innerHTML = svgIcon('gear');
+  syncToolbar();
 }
 
 function renderAll() {
-  if (!state) return;
+  if (!state || ui.screen !== 'match') {
+    renderMenu();
+    if (typeof syncHistoryForLayers === 'function') syncHistoryForLayers();
+    return;
+  }
   syncToolbar();
-  renderGauge();
   renderBoard();
-  renderHealth();
+  renderGauge();
   renderHand();
   renderInspector();
-  renderLog();
+  renderChat();
   syncLogSounds();
   syncMulliganModal();
   syncGameOverModal();
+  if (typeof syncHistoryForLayers === 'function') syncHistoryForLayers();
 }

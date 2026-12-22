@@ -139,8 +139,17 @@ function loseGame(state, p, reason) {
   state.phase = 'gameover';
   const msg = reason === 'deck-out'
     ? `${pName(state, p)} cannot draw (deck-out) and loses! ${pName(state, state.winner)} wins!`
-    : `${pName(state, p)} is eliminated! ${pName(state, state.winner)} wins!`;
+    : reason === 'concede'
+      ? `${pName(state, p)} concedes. ${pName(state, state.winner)} wins!`
+      : `${pName(state, p)} is eliminated! ${pName(state, state.winner)} wins!`;
   addLog(state, 'GAME OVER: ' + msg, 'gameover');
+}
+
+function concede(state, p) {
+  if (!state || state.phase === 'gameover' || state.winner !== null) return { ok: false, error: 'Match is already over.' };
+  if (p !== 0 && p !== 1) return { ok: false, error: 'Invalid player.' };
+  loseGame(state, p, 'concede');
+  return { ok: true };
 }
 
 function drawCards(state, p, n, opts = {}) {

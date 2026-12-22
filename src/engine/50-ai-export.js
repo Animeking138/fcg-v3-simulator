@@ -220,6 +220,7 @@ const FCGEngine = {
   analyzeCard, allowedZones, effectiveJp, getKeywords, canAttack, keywordTags, describeCardType,
   counterKey, counterLabel, validateDeck,
   createMatch, allInPlay, allInsts, findInstByUid, drawCards, gainPower, spendPower, healPlayer, damagePlayer,
+  concede,
   playCard, destroyCard, resolveAttack, previewAttack, findBlocker, beginTurn, endTurn, mulligan,
   activateAbility, resolveManualClause, applyManualAction, abilityUsesLeft, getValidTargets,
   aiMulliganDecision, aiStep,

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="FCG V3 maskable icon">
+  <rect width="1024" height="1024" fill="#E8872E"/>
+  <g transform="translate(512 512) scale(0.72) translate(-512 -512)">
+    <g fill="#1F1B17" stroke="#1F1B17" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="286" cy="512" r="34" stroke="none"/>
+      <ellipse cx="470" cy="548" rx="196" ry="138" stroke="none"/>
+      <circle cx="654" cy="304" r="48" stroke="none"/>
+      <circle cx="752" cy="288" r="44" stroke="none"/>
+      <circle cx="700" cy="392" r="110" stroke="none"/>
+      <ellipse cx="812" cy="424" rx="64" ry="46" stroke="none"/>
+      <path d="M380 616 L292 760" fill="none" stroke-width="70"/>
+      <path d="M458 636 L466 790" fill="none" stroke-width="78"/>
+      <path d="M628 620 L716 752" fill="none" stroke-width="66"/>
+      <path d="M548 634 L546 792" fill="none" stroke-width="78"/>
+      <path d="M592 494 L634 596" fill="none" stroke-width="54"/>
+    </g>
+    <circle cx="728" cy="374" r="11" fill="#E8872E"/>
+  </g>
+</svg>

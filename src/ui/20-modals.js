@@ -1,12 +1,13 @@
 /* ==========================================================================
    FCG V3 — MODALS: mulligan, game over, manual resolve, piles, rules,
-   presets, new match
+   presets, new match, settings, about, version, concede
    ========================================================================== */
 function showModal(innerHtml, name, size) {
   const root = $('modal-root');
   root.innerHTML = `<div class="modal-box ${size || ''}" role="dialog" aria-modal="true">${innerHtml}</div>`;
   root.classList.remove('hidden');
   ui.modal = name || null;
+  if (typeof syncHistoryForLayers === 'function') syncHistoryForLayers();
 }
 
 function modalShell(title, bodyHtml, footerHtml, opts = {}) {
@@ -16,11 +17,12 @@ function modalShell(title, bodyHtml, footerHtml, opts = {}) {
 }
 
 function closeModal(force) {
-  if (!force && state && state.phase === 'mulligan') return;
+  if (!force && state && state.phase === 'mulligan' && ui.modal === 'mulligan') return;
   const root = $('modal-root');
   root.classList.add('hidden');
   root.innerHTML = '';
   ui.modal = null;
+  if (typeof syncHistoryForLayers === 'function') syncHistoryForLayers();
 }
 
 function refreshOpenModal() {
@@ -40,6 +42,10 @@ function refreshOpenModal() {
     openPresetsModal();
   } else if (ui.modal === 'rules') {
     openRulesModal();
+  } else if (ui.modal === 'browser') {
+    renderCardsBrowser();
+  } else if (ui.modal === 'settings') {
+    openSettingsModal();
   } else {
     renderAll();
   }
@@ -114,14 +120,17 @@ function syncGameOverModal() {
   ui.gameOverFor = state;
   const w = state.players[state.winner];
   const l = state.players[E.oppOf(state.winner)];
+  const reasonLabel = state.winReason === 'deck-out' ? 'Deck-out' : state.winReason === 'concede' ? 'Concession' : 'Health track';
   const reasonText = state.winReason === 'deck-out'
     ? `${esc(l.name)} had to draw from an empty deck.`
-    : `The shared Health track reached ${state.health < 0 ? '-6 (P1 loss)' : '+6 (P2 loss)'}.`;
+    : state.winReason === 'concede'
+      ? `${esc(l.name)} conceded the match.`
+      : `The shared Health track reached ${state.health < 0 ? '-6 (P1 loss)' : '+6 (P2 loss)'}.`;
   const body = `<h3 style="margin-top:0">${esc(w.name)} wins!</h3>
     <p>${reasonText}</p>
     <div class="insp-stats" style="margin-top:8px">
       <div>Winner: <b>${esc(w.name)}</b></div>
-      <div>Reason: <b>${state.winReason === 'deck-out' ? 'Deck-out' : 'Health track'}</b></div>
+      <div>Reason: <b>${reasonLabel}</b></div>
       <div>Final Health: <b>${E.fmtSigned(state.health)}</b></div>
       <div>Final Power: <b>${E.fmtPct(E.gaugePct(state.gauge))}</b></div>
       <div>Turns played: <b>${state.turn}</b></div>
@@ -129,13 +138,30 @@ function syncGameOverModal() {
     </div>
     <p style="font-size:11px;color:var(--paper-dim);margin-top:8px">You can review the board, Undo the last action, or start a rematch.</p>`;
   showModal(modalShell('GAME OVER', body,
-    `<button class="btn" type="button" data-modal-close="1">Review Board</button>
+    `<button class="btn" type="button" id="go-menu">Main Menu</button>
+     <button class="btn" type="button" data-modal-close="1">Review Board</button>
      <button class="btn teal" type="button" id="go-new">New Match</button>
      <button class="btn primary" type="button" id="go-rematch">Rematch</button>`), 'gameover', 'medium');
   const rm = $('go-rematch');
   if (rm) rm.addEventListener('click', () => { SFX.beep(); rematch(); });
   const nw = $('go-new');
   if (nw) nw.addEventListener('click', () => { SFX.click(); openNewMatchModal(); });
+  const gm = $('go-menu');
+  if (gm) gm.addEventListener('click', () => { goToMenu(); });
+}
+
+/* ---------------- Concede confirm ---------------- */
+function openConcedeModal() {
+  if (!state || state.phase === 'gameover') return;
+  const p = state.mode === 'hotseat' ? state.active : 0;
+  const pl = state.players[p];
+  const body = `<p style="margin-top:0">Concede the match as <b>${esc(pl.name)}</b>?</p>
+    <p style="font-size:11px;color:var(--paper-dim)">Your opponent will be declared the winner. You can still Undo after conceding.</p>`;
+  showModal(modalShell('CONCEDE MATCH', body,
+    `<button class="btn" type="button" data-modal-close="1">Cancel</button>
+     <button class="btn danger" type="button" id="concede-confirm">Concede</button>`, { noClose: true }), 'concede', 'medium');
+  const btn = $('concede-confirm');
+  if (btn) btn.addEventListener('click', () => { closeModal(true); concedeMatch(); });
 }
 
 /* ---------------- Manual adjudication / Resolve modal ---------------- */
@@ -254,7 +280,7 @@ function openPileModal(p, pile) {
     const cid = el.getAttribute('data-pile-card');
     closeModal(true);
     ui.inspect = { cardId: cid };
-    renderInspector();
+    renderAll();
     SFX.click();
   }));
 }
@@ -286,8 +312,8 @@ function openDeckViewModal(deck) {
   $('modal-root').querySelectorAll('[data-pile-card]').forEach(el => el.addEventListener('click', () => {
     const cid = el.getAttribute('data-pile-card');
     closeModal(true);
-    ui.inspect = { cardId: cid };
-    renderInspector();
+    if (ui.screen === 'match' && state) { ui.inspect = { cardId: cid }; renderAll(); }
+    else openCardsBrowser({ selectedId: cid });
     SFX.click();
   }));
   $('deckview-new').addEventListener('click', () => { settings.p1DeckId = deck.id; saveSettings(); openNewMatchModal(deck.id); });
@@ -348,7 +374,7 @@ function openPresetsModal() {
 function openRulesModal() {
   const body = `<div class="rules-grid">
     <div class="rules-box"><h3>Objective &amp; Win Conditions</h3>
-      Reduce the opponent by pushing the shared <b>Health track</b> to their loss edge: <code>-6</code> = Player 1 loses, <code>+6</code> = Player 2 loses. A player who must draw from an empty deck (<b>Deck-Out</b>) loses immediately.</div>
+      Reduce the opponent by pushing the shared <b>Health track</b> to their loss edge: <code>-6</code> = Player 1 loses, <code>+6</code> = Player 2 loses. Each player has six hearts; the hearts in their corner show how many remain. A player who must draw from an empty deck (<b>Deck-Out</b>) loses immediately. You can also concede from the <b>☰</b> match menu.</div>
     <div class="rules-box"><h3>Shared Memory / Power Gauge</h3>
       The gauge runs from <code>100% P1</code> through <code>0%</code> to <code>100% P2</code> in 10% steps. P1 spending pushes the marker toward P2's side (positive); P2 spending pushes it toward P1's side (negative). <b>Turn retention:</b> your turn continues while the gauge is at 0% or on your side. When your action pushes it 10%+ onto the opponent's side, that action finishes resolving and the turn passes. You may also <b>End Turn</b> voluntarily at any time.</div>
     <div class="rules-box"><h3>Turn Structure</h3>
@@ -364,7 +390,7 @@ function openRulesModal() {
     <div class="rules-box"><h3>Counters &amp; Timing</h3>
       <b>Virus</b> and <b>Light</b> counters are shown as badges on cards and fire "Upon Virus" / "Upon Light" triggers when added. <b>Music Box</b> counters power Puppet cards. <b>OPT</b> (Once Per Turn) abilities are optional and tracked <b>per card copy</b>. Start/End triggers are mandatory and auto-resolve. <b>Anti-recursion guard:</b> each turn tracks card provenance — self-salvage or same-copy retrieval loops are blocked and logged.</div>
     <div class="rules-box"><h3>Controls</h3>
-      <b>Click-to-select → click-to-target:</b> tap a hand card to select it, then tap a highlighted lane/zone. Tap a ready card → <i>Declare Attack</i> → tap a highlighted opponent lane. Drag-and-drop from hand also works on desktop. Hover (mouse) or tap to inspect. The inspector hosts activated abilities and a <b>manual adjudication</b> panel for complex card text. Use <b>Undo</b> to revert the last action, and the toolbar for New Match, Presets, Deck Editor, Format Toggle and Audio.</div>
+      <b>Click-to-select → click-to-target:</b> tap a hand card to select it (the inspector opens on the left / above your hand), then tap a highlighted lane or zone. Tap a ready card → <i>Declare Attack</i> → tap a highlighted opponent lane. Drag-and-drop from hand also works on desktop. Tap any card to inspect it; tap empty tabletop or press <b>Esc</b> to close. Use the <b>☰</b> corner menu for Undo (<b>U</b>), Main Menu (<b>M</b> opens the match menu), Audio and Concede. The <b>Chat</b> tab at bottom-right shows the timestamped action log. The main menu hosts New Match, Deck Editor, Preset Decks, Cards, Rules and Settings.</div>
     <div class="rules-box"><h3>Card Text Fidelity</h3>
       This simulator auto-resolves the common effect patterns (draw, power, heal, damage, JP counters, named counters, tap/ready, destroy, discard, mill, archive, tokens, salvage). Unusual or conditional clauses are logged as <code>[Manual]</code> and can be applied with the <b>⚙ Resolve</b> / manual adjudication buttons so every real card remains playable. Data and art mirror the official FCG V3 card gallery.</div>
   </div>`;
@@ -417,8 +443,8 @@ function openNewMatchModal(p1DeckId, draft) {
       const v = E.validateDeck(deck.deck, f);
       const li = E.validateDeck(deck.deck, 'limited');
       const ok = v.valid;
-      return `<div class="insp-section" style="margin-top:6px;background:${ok ? '#E7EFD9' : '#F3D7D3'}">
-        <div style="font-size:11px;font-weight:bold;color:#1F1D1B">${tag} · ${esc(deck.name)} — ${v.count} cards · ${v.credits} credits · ${f === 'limited' ? `Limited (${li.credits}/55)` : 'Standard'} — <span style="color:${ok ? '#3E6B6B' : '#9E3A34'}">${ok ? '✓ LEGAL' : '✗ ILLEGAL'}</span></div>
+      return `<div class="insp-section" style="margin-top:6px;background:${ok ? '#DCE8D2' : '#F0D3CF'}">
+        <div style="font-size:11px;font-weight:bold;color:#1F1D1B">${tag} · ${esc(deck.name)} — ${v.count} cards · ${v.credits} credits · ${f === 'limited' ? `Limited (${li.credits}/55)` : 'Standard'} — <span style="color:${ok ? '#2E6B4F' : '#9E3A34'}">${ok ? '✓ LEGAL' : '✗ ILLEGAL'}</span></div>
         ${v.errors.length ? `<div style="font-size:10px;color:#9E3A34;font-weight:bold;margin-top:2px">${v.errors.map(esc).join('<br>')}</div>` : ''}
       </div>`;
     }).join('');
@@ -470,4 +496,66 @@ function openNewMatchModal(p1DeckId, draft) {
       p1Deck: d1.deck.slice(), p2Deck: d2.deck.slice(),
     });
   });
+}
+
+/* ---------------- Settings ---------------- */
+function openSettingsModal() {
+  const fmt = state ? state.format : settings.format;
+  const fmtTxt = fmt === 'limited' ? 'Format: Limited' : 'Format: Standard';
+  const audioTxt = SFX.muted ? 'Audio: Off' : 'Audio: On';
+  const swActive = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+  const body = `<div class="settings-list">
+    <div class="settings-row">
+      <div><div class="sr-title">Audio</div><div class="sr-desc">Procedural sound effects for plays, fights, turns and triggers. Stored on this device.</div></div>
+      <button class="btn" type="button" id="settings-audio">${audioTxt}</button>
+    </div>
+    <div class="settings-row">
+      <div><div class="sr-title">Deck Format</div><div class="sr-desc">Standard: 40–50 cards. Limited Credits: 30–50 cards and at most 55 rarity credits.</div></div>
+      <button class="btn" type="button" id="settings-format">${fmtTxt}</button>
+    </div>
+    <div class="settings-row">
+      <div><div class="sr-title">Offline App</div><div class="sr-desc">${swActive ? 'Offline cache is active. The app shell and viewed card art work without a connection.' : 'The offline cache activates automatically when served over http(s) and reloaded once.'}</div></div>
+      <span class="pill ${swActive ? 'teal' : ''}">${swActive ? 'ACTIVE' : 'PENDING'}</span>
+    </div>
+    <div class="settings-row">
+      <div><div class="sr-title">Saved Data</div><div class="sr-desc">Settings, custom decks and the current match are stored locally in this browser. No account or network is required.</div></div>
+    </div>
+  </div>`;
+  showModal(modalShell('SETTINGS', body, '<button class="btn primary" type="button" data-modal-close="1">Done</button>', { noClose: true }), 'settings', 'medium');
+  const audio = $('settings-audio');
+  if (audio) audio.addEventListener('click', () => { SFX.toggle(); renderMenu(); });
+  const format = $('settings-format');
+  if (format) format.addEventListener('click', () => { toggleFormat(); renderMenu(); });
+}
+
+/* ---------------- About / Version ---------------- */
+function openAboutModal() {
+  const body = `<img class="about-logo" src="assets/brand/icon.svg" alt="FCG V3 bear logo">
+    <h3 style="margin-top:0">FCG V3 — Fredbear's Card Gallery</h3>
+    <p>A fan-made, fully offline tabletop simulator for the Fredbear's Card Gallery V3 card game. The rules engine, card database and mirrored gallery art are bundled into a single self-contained app that runs identically on desktop and mobile.</p>
+    <p><b>Credits:</b> Card data and artwork belong to their respective creators and the official FCG V3 card gallery. This simulator is an unofficial fan project and is not affiliated with or endorsed by the rights holders.</p>
+    <p><b>Fonts:</b> Embedded offline under the SIL Open Font License 1.1: <b>Anton</b> (Copyright 2020 The Anton Project Authors) and <b>IBM Plex Mono</b> (Copyright © 2017 IBM Corp., Reserved Font Name "Plex"). Full license texts ship in <code>assets/fonts/OFL-Anton.txt</code> and <code>assets/fonts/OFL-IBMPlexMono.txt</code>.</p>
+    <p><b>App icon:</b> Original vector bear silhouette on a sunset-orange field, drawn for this project.</p>`;
+  showModal(modalShell('ABOUT', body, '<button class="btn primary" type="button" data-modal-close="1">Close</button>', { noClose: true }), 'about', 'medium');
+}
+
+function openVersionModal() {
+  const swActive = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+  const body = `<div class="insp-stats">
+      <div>Title: <b>FCG V3</b></div>
+      <div>Version: <b>${esc(APP_VERSION)}</b></div>
+      <div>Release: <b>1.0 "Fredbear's Card Gallery"</b></div>
+      <div>Cards bundled: <b>${(window.FCGCards || []).length}</b></div>
+      <div>Offline cache: <b>${swActive ? 'Active' : 'Pending reload'}</b></div>
+      <div>Build: <b>Single-file HTML</b></div>
+    </div>
+    <h3>Bundled Assets</h3>
+    <ul>
+      <li>Local card art for every card (including 8 original placeholder illustrations for dead upstream links).</li>
+      <li>Embedded OFL fonts: Anton (display) and IBM Plex Mono (400/600).</li>
+      <li>Installable PWA manifest and offline service worker.</li>
+    </ul>
+    <h3>Font Licenses</h3>
+    <p style="font-size:11px;color:var(--paper-dim)">Anton and IBM Plex Mono are licensed under the SIL Open Font License, Version 1.1. The fonts are embedded as base64 WOFF2 so the interface renders identically offline on Android, iOS, Windows and Linux. License texts are included in the <code>assets/fonts/</code> folder.</p>`;
+  showModal(modalShell('VERSION', body, '<button class="btn primary" type="button" data-modal-close="1">Close</button>', { noClose: true }), 'version', 'medium');
 }

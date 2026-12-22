@@ -2,16 +2,23 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<meta name="theme-color" content="#1C1B1A">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#2E6B4F">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="FCG V3">
+<meta name="mobile-web-app-capable" content="yes">
 <title>FCG V3 — Fredbear's Card Gallery Simulator</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/brand/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/brand/apple-touch-icon-180.png">
 <style>
 /*__CSS__*/
 </style>
 </head>
 <body>
 <div id="boot-error" role="alert"></div>
-<noscript><div style="position:fixed;inset:0;z-index:9999;background:#1C1B1A;color:#EDE4D3;font:bold 14px 'Courier New',monospace;padding:20px">FCG V3 needs JavaScript enabled to run.</div></noscript>
+<noscript><div style="position:fixed;top:0;right:0;bottom:0;left:0;z-index:9999;background:#171412;color:#F2E9D8;font:bold 14px 'Courier New',monospace;padding:20px">FCG V3 needs JavaScript enabled to run.</div></noscript>
 <script>
 (function () {
   function show(msg) {
@@ -36,59 +43,76 @@
 })();
 </script>
 <div id="app">
-  <header id="toolbar">
-    <div class="brand">
-      <span class="brand-main">FCG V3</span>
-      <span class="brand-sub">FREDBEAR'S CARD GALLERY</span>
-    </div>
-    <nav class="tools" aria-label="Controls">
-      <button id="btn-new" class="btn primary" type="button">New Match</button>
-      <button id="btn-presets" class="btn" type="button">Preset Decks</button>
-      <button id="btn-editor" class="btn" type="button">Deck Editor</button>
-      <button id="btn-format" class="btn teal" type="button" title="Toggle Standard / Limited Credits format">Format: Standard</button>
-      <button id="btn-undo" class="btn" type="button">Undo</button>
-      <button id="btn-audio" class="btn" type="button">Audio: On</button>
-      <button id="btn-rules" class="btn" type="button">Rules</button>
-    </nav>
-  </header>
-
-  <section id="power-bar" aria-label="Shared Memory / Power gauge">
-    <div class="power-title">MEMORY<br>POWER</div>
-    <div class="gauge-area">
-      <div class="gauge-top">
-        <span id="gauge-left-label">100% P1</span>
-        <span id="gauge-readout">0%</span>
-        <span id="gauge-right-label">P2 100%</span>
+  <!-- ================= MAIN MENU ================= -->
+  <section id="menu-screen" aria-label="Main menu">
+    <div class="menu-inner">
+      <div class="menu-top">
+        <div class="menu-top-links">
+          <button class="link-btn" id="menu-about" type="button">About</button>
+          <button class="link-btn" id="menu-version" type="button">Version</button>
+        </div>
+        <div class="menu-top-tag">FREDBEAR'S CARD GALLERY</div>
       </div>
-      <div id="gauge-track" class="gauge-track"></div>
-    </div>
-    <div class="power-info">
-      <span id="gauge-leverage">Leverage: 0%</span>
-      <span id="deck-counts"></span>
+      <div class="menu-main">
+        <div class="menu-hero">
+          <div class="menu-brand">
+            <img class="menu-logo" src="assets/brand/icon.svg" alt="">
+            <div class="menu-brand-text">
+              <h1 class="menu-wordmark">FCG V3</h1>
+              <div class="menu-sub">FREDBEAR'S CARD GALLERY</div>
+            </div>
+          </div>
+          <div id="menu-collage" class="menu-collage" aria-hidden="true"></div>
+        </div>
+        <div class="menu-panel">
+          <div class="menu-title-line">FCG V3 | 1.0 "Fredbear's Card Gallery"</div>
+          <nav class="menu-list" id="menu-list" aria-label="Main menu"></nav>
+        </div>
+      </div>
+      <div class="menu-bottom">
+        <button class="icon-btn menu-gear" id="menu-gear" type="button" aria-label="Settings" title="Settings"></button>
+        <div id="menu-gear-pop" class="menu-gear-pop hidden" role="group" aria-label="Quick settings">
+          <button class="btn small" type="button" id="menu-audio-toggle">Audio: On</button>
+          <button class="btn small" type="button" id="menu-format-toggle">Format: Standard</button>
+        </div>
+        <div class="menu-build" id="menu-build"></div>
+      </div>
     </div>
   </section>
 
-  <main id="board-wrap">
-    <div id="board"></div>
-    <aside id="health-track" aria-label="Shared health track"></aside>
-  </main>
+  <!-- ================= MATCH ================= -->
+  <div id="match-screen" class="hidden">
+    <aside id="inspector" class="inspector hidden" aria-label="Card inspector"></aside>
+    <main id="table-frame" aria-label="Tabletop">
+      <div id="board"></div>
+    </main>
+    <section id="hand-bar" aria-label="Hand">
+      <div id="hand-header">
+        <span class="hand-title-wrap"><span id="hand-label">Hand</span><span id="hand-count" class="hand-count-badge">0</span></span>
+        <span id="hand-tip">Tap a card to inspect · select then tap a highlighted zone</span>
+      </div>
+      <div id="hand-cards"></div>
+    </section>
 
-  <section id="hand-bar">
-    <div id="hand-header">
-      <span id="hand-label">Hand</span>
-      <span id="hand-hint">Tap a card to inspect · select then click a highlighted zone</span>
+    <button id="ingame-menu-btn" class="icon-btn" type="button" aria-label="Match menu" title="Match menu"></button>
+    <div id="ingame-menu" class="ingame-menu hidden" role="menu" aria-label="Match menu">
+      <div class="ingame-menu-head">MATCH</div>
+      <button class="menu-item small" id="ingame-undo" type="button" role="menuitem">Undo</button>
+      <button class="menu-item small" id="ingame-home" type="button" role="menuitem">Main Menu</button>
+      <button class="menu-item small" id="ingame-audio" type="button" role="menuitem">Audio: On</button>
+      <button class="menu-item small danger" id="ingame-concede" type="button" role="menuitem">Concede</button>
     </div>
-    <div id="hand-cards"></div>
-  </section>
 
-  <aside id="inspector" class="inspector hidden" aria-label="Card inspector"></aside>
-
-  <div id="log-panel" class="log-panel collapsed">
-    <div class="log-head">
-      <button id="log-toggle" class="log-toggle" type="button">ACTION LOG ▸</button>
-      <span id="log-latest" class="log-latest"></span>
+    <button id="chat-tab" class="chat-tab" type="button" aria-label="Open table chat" aria-expanded="false">
+      <span class="chat-tab-icon" aria-hidden="true"></span><span class="chat-tab-label">Chat</span><span id="chat-badge" class="chat-badge hidden">0</span>
+    </button>
+    <div id="chat-panel" class="chat-panel hidden" role="dialog" aria-label="Table chat and action log">
+      <div class="chat-head">
+        <span>TABLE CHAT</span>
+        <button id="chat-close" class="modal-close" type="button" aria-label="Close chat">✕</button>
+      </div>
+      <div id="chat-body" class="chat-body"></div>
     </div>
-    <div id="log-body"></div>
   </div>
 
   <div id="modal-root" class="hidden"></div>
@@ -99,5 +123,14 @@
 <script>window.FCG_PRESETS = /*__PRESETS__*/;</script>
 <script>/*__ENGINE__*/</script>
 <script>/*__UI__*/</script>
+<script>
+(function () {
+  if (!('serviceWorker' in navigator)) return;
+  if (!/^https?:$/.test(location.protocol)) return;
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./sw.js').catch(function () { /* PWA offline shell is optional */ });
+  });
+})();
+</script>
 </body>
 </html>

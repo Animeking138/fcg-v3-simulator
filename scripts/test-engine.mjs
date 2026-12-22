@@ -133,5 +133,21 @@ console.log('AI steps:', steps, 'active:', st2.active, 'phase:', st2.phase, 'gau
 console.log(st2.log.slice(-25).map(l => `[${l.kind}] ${l.text}`).join('\n'));
 assert(st2.phase === 'gameover' || st2.active === 0, 'AI completes turn and passes back to P1');
 
+// --- log timestamps + concede ---
+const st3 = E.createMatch({ p1Deck: deck40, p2Deck: deck40, mode: 'ai', format: 'standard' });
+assert(st3.log.length > 0 && st3.log.every(l => typeof l.ts === 'number' && l.ts > 0), 'all log entries carry numeric ts');
+const beforeTs = st3.log[0].ts;
+const concedeRes = E.concede(st3, 0);
+assert(concedeRes.ok && st3.phase === 'gameover' && st3.winner === 1 && st3.winReason === 'concede', 'concede sets opponent winner with reason');
+const lastLog = st3.log[st3.log.length - 1];
+assert(lastLog.kind === 'gameover' && /concedes/i.test(lastLog.text), 'concede logged as gameover');
+assert(typeof lastLog.ts === 'number' && lastLog.ts >= beforeTs, 'concede log has timestamp');
+assert(!E.concede(st3, 1).ok, 'cannot concede after gameover');
+assert(!E.concede(st3, 5).ok, 'invalid player rejected');
+const st4 = E.createMatch({ p1Deck: deck40, p2Deck: deck40, mode: 'hotseat', format: 'standard' });
+E.mulligan(st4, 0, false); E.mulligan(st4, 1, false);
+const c2 = E.concede(st4, 1);
+assert(c2.ok && st4.winner === 0 && st4.winReason === 'concede', 'P2 concede awards P1');
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nALL TESTS PASSED');
 process.exit(failures ? 1 : 0);

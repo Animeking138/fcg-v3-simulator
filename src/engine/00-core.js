@@ -114,7 +114,7 @@ function oppOf(p) { return p === 0 ? 1 : 0; }
 
 function addLog(state, text, kind = 'info') {
   if (!state.log) state.log = [];
-  state.log.push({ n: state.logSeq++, text, kind });
+  state.log.push({ n: state.logSeq++, text, kind, ts: Date.now() });
   if (state.log.length > 400) state.log.splice(0, state.log.length - 400);
 }
 
