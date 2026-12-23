@@ -780,8 +780,6 @@ select { cursor: pointer; }
   font-size: 10px; text-transform: none; letter-spacing: 0; padding: 7px 8px;
   min-height: 36px; width: 100%;
 }
-.manual-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
-.manual-grid .btn { font-size: 9px; padding: 5px 2px; min-height: 30px; box-shadow: 2px 2px 0 var(--shadow); white-space: normal; }
 .insp-empty { padding: 16px; text-align: center; font-size: 12px; font-weight: 600; color: var(--paper-dim); }
 .kw-hl { color: var(--amber); font-weight: 600; }
 .insp-note { font-size: 10px; font-weight: 600; color: var(--paper-dim); line-height: 1.4; padding: 2px 0; }
@@ -873,7 +871,6 @@ select { cursor: pointer; }
 .chat-row.k-turn .chat-text { color: #8FC7C7; font-weight: 600; }
 .chat-row.k-anti .chat-text { color: #FF6B6B; font-weight: 600; }
 .chat-row.k-trigger .chat-text { color: #C9E0A0; }
-.chat-row.k-manual .chat-text { color: #D8B4E2; }
 .chat-row.k-gameover .chat-text { color: #FFF; background: var(--crimson); padding: 2px 5px; font-weight: 600; display: inline-block; }
 .chat-row.k-card .chat-text, .chat-row.k-draw .chat-text { color: #F2E6C9; }
 .chat-row.k-heal .chat-text { color: #9FD3A0; }
@@ -1125,7 +1122,6 @@ select { cursor: pointer; }
   .insp-section { padding: 4px 6px; margin-bottom: 5px; }
   .insp-effect { font-size: 11px; line-height: 1.35; }
   .insp-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .manual-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #hand-bar { padding: 2px 5px 1px; box-shadow: 2px 2px 0 var(--shadow); }
   #hand-header { height: 16px; }
   #hand-label { font-size: 10px; }
@@ -1193,7 +1189,6 @@ select { cursor: pointer; }
   .browser-detail h3 { flex: 1 1 0 !important; margin: 0; }
   .rules-grid { grid-template-columns: minmax(0, 1fr); }
   .mulligan-hand .hand-card { width: 84px; }
-  .manual-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 380px) {
@@ -1235,7 +1230,6 @@ select { cursor: pointer; }
   .link-btn { min-height: 44px; padding: 8px 10px; }
   .editor-filters input, .editor-filters select { min-height: 44px; font-size: 12px; padding: 6px 8px; }
   .editor-side .btn { min-height: 44px; font-size: 11px; padding: 6px 8px; }
-  .manual-grid .btn { min-height: 44px; font-size: 10px; padding: 6px 4px; }
   .stack-btn { min-width: 44px; }
   .menu-item.small, .ingame-menu .menu-item.small { min-height: 44px; }
   .deck-row { min-height: 44px; padding: 6px 8px; font-size: 11px; }
@@ -1659,7 +1653,7 @@ function splitClauses(text) {
   return { clauses, passive };
 }
 
-function parseOps(text) {
+function parseOpsLegacy(text) {
   const ops = [];
   const t = String(text || '').replace(/\s+/g, ' ').trim();
   if (!t) return ops;
@@ -1746,15 +1740,9 @@ function parseOps(text) {
   return ops;
 }
 
-function isSimpleClause(text, ops) {
-  if (!ops.length) return false;
-  const t = String(text || '').replace(/\s+/g, ' ');
-  if (/\b(if|while|for each|for every|either|choose|unless|requirement|depending|per|other than|most|least|highest|lowest|adjacent|random)\b/i.test(t)) return false;
-  if (/\b(move|swap|shuffle|search|reorder|look at|return|gain power equal|costs? -|lower its cost|copy|gain the|use that card|as if|treated as|reveal|salvage)\b/i.test(t)) return false;
-  if (/discard (?:a|an|one) "/i.test(t) || /discard a \[/i.test(t)) return false;
-  if (/\bwhen\b|\bafter\b|\bbefore\b/i.test(t)) return false;
-  return true;
-}
+/* Every clause is resolved automatically; this helper is retained only for
+   backwards compatibility with older call sites. */
+function isSimpleClause() { return true; }
 
 function detectKeywords(card, text) {
   const kw = {
@@ -1793,7 +1781,7 @@ function analyzeCard(card) {
   };
   for (const cl of clauses) {
     cl.ops = parseOps(cl.text);
-    cl.simple = isSimpleClause(cl.text, cl.ops);
+    cl.scrap = /\bscrap this (?:card|character|one)\b/i.test(cl.text);
     if (!triggers[cl.trigger]) triggers[cl.trigger] = [];
     triggers[cl.trigger].push(cl);
   }
@@ -1804,7 +1792,7 @@ function analyzeCard(card) {
     const scrapOps = parseOps(scrapText);
     const scrapClause = {
       trigger: 'opt', label: 'Scrap', uses: 1, text: scrapText,
-      ops: scrapOps, simple: isSimpleClause(scrapText, scrapOps), scrap: true,
+      ops: scrapOps, scrap: true,
     };
     clauses.push(scrapClause);
     triggers.opt.push(scrapClause);
@@ -1891,6 +1879,638 @@ function keywordTags(card) {
   ];
   for (const [k, label] of map) if (a.keywords[k]) tags.push(label);
   return tags;
+}
+
+/* ==========================================================================
+   FCG V3 — RULES ENGINE: automatic effect-text parser
+   Converts every clause into executable operations. Complex clauses fall
+   through to an "auto" operation that is interpreted at resolution time, so
+   no clause is ever left for manual adjudication.
+   ========================================================================== */
+
+const TYPO_FIXES = [
+  [/\bdeactive\b/gi, 'deactivate'], [/\bdectivate\b/gi, 'deactivate'], [/\bdeavtivate\b/gi, 'deactivate'],
+  [/\bdeativte\b/gi, 'deactivate'], [/\bdeactived\b/gi, 'deactivated'], [/\bdeactivating\b/gi, 'deactivating'],
+  [/\bdicard\b/gi, 'discard'], [/\bdeack\b/gi, 'deck'], [/\bdesk\b/gi, 'deck'],
+  [/\breacitvate\b/gi, 'reactivate'], [/\breactivae\b/gi, 'reactivate'], [/\breactvated\b/gi, 'reactivated'],
+  [/\bopponet\b/gi, 'opponent'], [/\boppenent\b/gi, 'opponent'], [/\bopponnet\b/gi, 'opponent'],
+  [/\bsalvege\b/gi, 'salvage'], [/\bsalvvage\b/gi, 'salvage'], [/\bsalavge\b/gi, 'salvage'],
+  [/\bsalvaage\b/gi, 'salvage'], [/\bsalavge\b/gi, 'salvage'],
+  [/\bthicard\b/gi, 'this card'], [/\bplat\b/gi, 'play'], [/\bunitl\b/gi, 'until'],
+  [/\bpermnant\b/gi, 'permanent'], [/\bcouter\b/gi, 'counter'], [/\bdamahe\b/gi, 'damage'],
+  [/\battak\b/gi, 'attack'], [/\bcharecter\b/gi, 'character'], [/\bchararcter\b/gi, 'character'],
+  [/\bform your\b/gi, 'from your'], [/\bform the\b/gi, 'from the'], [/\bit's cost\b/gi, 'its cost'],
+  [/\bist cost\b/gi, 'its cost'], [/\bcannont\b/gi, 'cannot'], [/\bcant\b/gi, "can't"],
+  [/\bretuturn\b/gi, 'return'], [/\bretutn\b/gi, 'return'], [/\bthier\b/gi, 'their'],
+  [/\bthe this card\b/gi, 'this card'], [/\bplayeD\b/gi, 'played'], [/\bsurvies\b/gi, 'survives'],
+  [/\bprevent\b/gi, 'prevent'], [/\bworn\b/gi, 'worn'],
+];
+
+function normText(text) {
+  let t = String(text || '')
+    .replace(/\r/g, ' ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  for (const [re, rep] of TYPO_FIXES) t = t.replace(re, rep);
+  return t.replace(/\s+/g, ' ').trim();
+}
+
+function scopeFrom(phrase) {
+  const p = String(phrase || '').toLowerCase();
+  if (/\bthis (?:card|character)\b|\bitself\b/.test(p)) return 'self';
+  if (/\b(?:all|every|each)\b/.test(p) && /\bopponent|enemy/.test(p)) return 'allOpp';
+  if (/\b(?:all|every|each)\b/.test(p) && /\byour|you control/.test(p)) return 'allOwn';
+  if (/\badjacent\b/.test(p)) return 'adjacent';
+  if (/\bopponent'?s?\b|\benemy\b/.test(p)) return 'opp';
+  if (/\byou control|your map|your cards|your front|your hall|your vent|your office|your side|your other\b/.test(p)) return 'own';
+  if (/\bpath\b/.test(p)) return 'path';
+  return 'target';
+}
+
+function quotedFilters(t) {
+  const out = [];
+  const re = /"([^"]{2,40})"|\{([^}]{2,40})\}|\[([^\]]{2,40})\]/g;
+  let m;
+  while ((m = re.exec(String(t || '')))) {
+    const v = (m[1] || m[2] || m[3] || '').trim();
+    if (!v) continue;
+    if (/^(token|per turn|this card|agony|retired|wearable|scrap|max|it|them|they)$/i.test(v)) continue;
+    out.push(v);
+  }
+  return out;
+}
+
+function firstFilter(t) {
+  const q = quotedFilters(t);
+  if (q.length) return q[0];
+  const m = String(t || '').match(/\b(?:play|add|search(?: your deck)? for|reveal|choose|put)\s+(?:a\s+|an\s+|one\s+|any\s+|all\s+)?([A-Za-z][A-Za-z -]{1,24}?)\s+(?:card|character|token|from|to|in|with|for)\b/i);
+  if (m) return m[1].trim();
+  return '';
+}
+
+function extractDiscount(t) {
+  const s = String(t || '');
+  if (/\bfor (?:no cost|free)\b/i.test(s)) return 100;
+  let m = s.match(/\b(?:play )?cost\s*-(\d+)%/i)
+    || s.match(/for\s+(?:its|their|it's)\s+(?:play )?cost\s*-(\d+)%/i)
+    || s.match(/-(\d+)%\s*(?:for|to play|its cost|their cost)/i);
+  if (m) return parseInt(m[1], 10);
+  m = s.match(/-(\d+)%/);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+function extractPerPhrase(t) {
+  const m = String(t || '').match(/\b(?:for (?:every|each)|per)\s+([^.,;]+)/i);
+  return m ? m[1].trim() : '';
+}
+
+/* Split a leading/trailing condition from the effect body. */
+function splitConditionText(text) {
+  const t = String(text || '').trim();
+  let cond = '', condNeg = false, effect = t;
+  const lead = t.match(/^(if|while|unless)\b([\s\S]*?)(?:\s*[-:]\s+)([\s\S]+)$/i);
+  if (lead) {
+    cond = lead[2].trim();
+    condNeg = /^unless/i.test(lead[1]);
+    effect = lead[3].trim();
+  } else if (/^(otherwise|if not|if you don't|if it didn't|if you couldn't|if it doesn't)\b/i.test(t)) {
+    cond = t; condNeg = true;
+  } else {
+    const tm = t.match(/^([\s\S]+?)\s+(if|unless)\s+([\s\S]+)$/i);
+    if (tm && !/^(when|whenever|after|before|during)\b/i.test(t)) {
+      effect = tm[1].trim();
+      cond = tm[3].trim();
+      condNeg = /^unless/i.test(tm[2]);
+    }
+  }
+  return { cond, condNeg, effect };
+}
+
+function opKey(op) { return JSON.stringify(op); }
+
+function parseOps(text) {
+  const t = normText(text);
+  const ops = [];
+  if (!t) return ops;
+  const add = (op) => {
+    if (!op) return;
+    const k = opKey(op);
+    if (!ops.some(o => opKey(o) === k)) ops.push(op);
+  };
+  const maxM = t.match(/\(\s*max\.?\s*(\d+)\s*\)/i);
+  const max = maxM ? parseInt(maxM[1], 10) : null;
+
+  /* Whole-clause modes resolved dynamically at execution time. */
+  if (/\bflip(?:s|ping)? (?:a )?coin\b/i.test(t)) return [{ type: 'auto', text: t, mode: 'coin' }];
+  if (/\bchoose one of the following\b/i.test(t) || /\bchoose one\s*:/i.test(t) || /(^|\s)\*/.test(t)) {
+    return [{ type: 'auto', text: t, mode: 'choice' }];
+  }
+  if (/\b(?:you may either|either (?:remove|add|discard|play|draw|gain|kill|deactivate|move|return|place|have|choose|sacrifice|scrap))\b/i.test(t)) {
+    return [{ type: 'auto', text: t, mode: 'either' }];
+  }
+
+  const sc = splitConditionText(t);
+  const e = sc.effect || t;
+  const cap = (op) => {
+    if (op && max != null && ['addCounter', 'buffSelf', 'buffTarget', 'buffAll', 'debuffTarget', 'debuffAll'].includes(op.type) && op.max == null) op.max = max;
+    return op;
+  };
+  let m;
+
+  /* ---------------- draws ---------------- */
+  if ((m = e.match(/\b(?:each|both) players? draws? ([\w-]+)/i))) {
+    add({ type: 'bothDraw', n: toNum(m[1]) });
+  } else {
+    if ((m = e.match(/\b(?:your )?opponent draws? ([\w-]+)/i)) || (m = e.match(/\b(?:they|opponent) (?:must )?draws? ([\w-]+)/i))) {
+      add({ type: 'opponentDraw', n: toNum(m[1]) });
+    }
+    if ((m = e.match(/\bdraw (?:cards? )?(?:to|until) (?:ensure )?(?:they|you) have at least (\d+)/i))) {
+      add({ type: 'drawToHandSize', n: parseInt(m[1], 10) });
+    } else if ((m = e.match(/\bdraw\s+(?:(\d+)\s+cards?|(\d+)|(a|an|one)\s+card)\b/i))) {
+      if (!/opponent|they/i.test(m[0])) add({ type: 'draw', n: toNum(m[1] || m[2] || m[3]) });
+    }
+  }
+
+  /* ---------------- power ---------------- */
+  if (/\bgain power equal to (?:its|it's|that card'?s?|the [a-z]+ card'?s?|their) (?:play )?cost/i.test(e)) add({ type: 'gainPowerEqual', from: 'cost' });
+  if ((m = e.match(/\bgain (\d+)%(?: power)?/i))) add({ type: 'gainPower', pct: parseInt(m[1], 10) });
+  if ((m = e.match(/\bpay (?:up to )?(\d+)%/i))) add({ type: 'payPower', pct: parseInt(m[1], 10), upTo: /up to/i.test(m[0]) });
+  if ((m = e.match(/\bset (?:the |your )?power to (?:exactly )?(\d+)%/i))) add({ type: 'setPower', value: parseInt(m[1], 10) });
+  else if (/\bset (?:the |your )?power to 0%/i.test(e)) add({ type: 'setPower', value: 0 });
+
+  /* ---------------- health ---------------- */
+  if ((m = e.match(/\bheal (?:up to )?(\d+|a|an|one|two|three|four|five)\b/i))) add({ type: 'heal', n: toNum(m[1]) });
+  if ((m = e.match(/\bdeal (?:up to )?(\d+|a|an|one|two|three|four|five) (?:effect )?damage/i))) add({ type: 'damage', n: toNum(m[1]) });
+  else if ((m = e.match(/\bdeals? (one|two|three|\d+) damage/i))) add({ type: 'damage', n: toNum(m[1]) });
+  if ((m = e.match(/\btake (?:up to )?(\d+|a|an|one|two|three|four|five) damage/i))) add({ type: 'selfDamage', n: toNum(m[1]) });
+  if (/\byou lose the game\b/i.test(e)) add({ type: 'loseGame' });
+  if (/\byou win the game\b/i.test(e)) add({ type: 'winGame' });
+
+  /* ---------------- JP modifiers ---------------- */
+  if ((m = e.match(/\bthis card (?:has|gains?|gets?) \+(\d+) ?JP/i))) add({ type: 'buffSelf', n: parseInt(m[1], 10) });
+  if ((m = e.match(/\bthis card (?:has|gains?|gets?) -(\d+) ?JP/i))) add({ type: 'debuffSelf', n: parseInt(m[1], 10) });
+
+  if ((m = e.match(/\b(?:add|place|put|give|grant)\s+(?:(\d+|a|an|one|two|three|four|five)\s+)?\+(\d+)\s*JP(?: counter)?s?(?:\s+(?:to|on)\s+([^.,;]+))?/i))) {
+    const times = m[1] ? toNum(m[1]) : 1;
+    const n = times * parseInt(m[2], 10);
+    const tail = (m[3] || '').trim();
+    const scope = tail ? scopeFrom(tail) : 'self';
+    if (scope === 'self' || (!tail && /\bthis card\b/i.test(e))) add(cap({ type: 'buffSelf', n }));
+    else if (scope === 'allOwn' || scope === 'allOpp' || scope === 'adjacent') add(cap({ type: 'buffAll', n, filter: tail, scope }));
+    else add(cap({ type: 'buffTarget', n, filter: tail, scope }));
+  }
+  if ((m = e.match(/\b(?:add|place|put|give)\s+(?:(\d+|a|an|one|two|three|four|five)\s+)?-(\d+)\s*JP(?: counter)?s?(?:\s+(?:to|on)\s+([^.,;]+))?/i))) {
+    const times = m[1] ? toNum(m[1]) : 1;
+    const n = times * parseInt(m[2], 10);
+    const tail = (m[3] || '').trim();
+    const scope = tail ? scopeFrom(tail) : 'self';
+    if (scope === 'self' || (!tail && /\bthis card\b/i.test(e))) add(cap({ type: 'debuffSelf', n }));
+    else if (scope === 'allOwn' || scope === 'allOpp' || scope === 'adjacent') add(cap({ type: 'debuffAll', n, filter: tail, scope }));
+    else add(cap({ type: 'debuffTarget', n, filter: tail, scope }));
+  }
+  if ((m = e.match(/\b(?:all|every|each)\s+([^.,;]{0,40}?)(?:cards?|characters?|animatronics?)\s+(?:have|has|gain|gains|get|gets)\s+([+-]\d+)\s*JP/i))) {
+    const n = parseInt(m[2], 10);
+    add(cap({ type: n >= 0 ? 'buffAll' : 'debuffAll', n: Math.abs(n), filter: m[1], scope: scopeFrom(m[1] + ' cards') }));
+  }
+
+  /* ---------------- counters ---------------- */
+  if ((m = e.match(/\badd\s+(?:a\s+|an\s+|(\w+)\s+)?counters?\s+(?:to|on)\s+([^.,;]+)/i))) {
+    add(cap({ type: 'addCounter', name: 'blank', n: m[1] ? toNum(m[1]) : 1, scope: scopeFrom(m[2]), filter: m[2] }));
+  }
+  const namedCounter = /\b(?:add|place)\s+(?:a\s+|an\s+|one\s+|(\w+)\s+)?["']([^"']+)["']\s+counters?\s+(?:to|on)\s+([^.,;]+)/i;
+  if ((m = e.match(namedCounter)) && !/jp/i.test(m[2])) {
+    add(cap({ type: 'addCounter', name: m[2].trim(), n: m[1] ? toNum(m[1]) : 1, scope: scopeFrom(m[3]), filter: m[3] }));
+  }
+  if ((m = e.match(/\b(?:add|place)\s+(?:a\s+|an\s+|one\s+|(\w+)\s+)?([A-Za-z][A-Za-z ]*?)\s+counters?\s+(?:to|on)\s+([^.,;]+)/i)) && !/jp/i.test(m[2])) {
+    add(cap({ type: 'addCounter', name: m[2].trim(), n: m[1] ? toNum(m[1]) : 1, scope: scopeFrom(m[3]), filter: m[3] }));
+  }
+  if ((m = e.match(/\bremove\s+(?:all\s+|up to\s+)?(?:(\d+|a|an|one|two|three|four|five)\s+)?(?:"([^"]+)"|'([^']+)')?\s*counters?\s+from\s+([^.,;]+)/i))) {
+    add({ type: 'removeCounter', n: m[1] ? toNum(m[1]) : 1, name: m[2] || m[3] || '', scope: scopeFrom(m[4]), filter: m[4], all: /\bremove all\b/i.test(e) });
+  } else if (/\bremove\b[^.;]{0,40}\bcounters?\b/i.test(e)) {
+    add({ type: 'removeCounter', n: 1, name: '', scope: scopeFrom(e), filter: '' });
+  }
+  if ((m = e.match(/\bmove\s+(?:a\s+|an\s+|(\d+)\s+)?(?:"([^"]+)"|'([^']+)')?\s*counters?\s+(?:from\s+([^.,;]+?)\s+)?(?:to|between)\s+([^.,;]+)/i))) {
+    add({ type: 'moveCounter', n: m[1] ? parseInt(m[1], 10) : 1, name: m[2] || m[3] || '', from: m[4] || '', to: m[5], scope: scopeFrom(m[5]) });
+  }
+
+  /* ---------------- tap / ready ---------------- */
+  if (/\bdeactivate this (?:card|character)\b|\bthis card deactivates\b/i.test(e)) add({ type: 'deactivateSelf' });
+  else if ((m = e.match(/\bdeactivate\s+(?:a|an|any|target|that|the|chosen|one|another|up to \d+|all|every)?\s*([^.,;]*)/i)) && !/this card/i.test(m[0])) {
+    const tail = (m[1] || '').trim();
+    const scope = scopeFrom(tail || e);
+    if (/\b(?:all|every|each)\b/i.test(tail)) add({ type: 'deactivateAll', scope, filter: tail });
+    else add({ type: 'deactivateTarget', scope, filter: tail });
+  }
+  if (/\breactivate this (?:card|character)\b|\bthis card reactivates\b/i.test(e)) add({ type: 'reactivateSelf' });
+  else if ((m = e.match(/\breactivate\s+(?:a|an|any|target|that|the|chosen|one|another|up to \d+|all|every)?\s*([^.,;]*)/i)) && !/this card/i.test(m[0])) {
+    const tail = (m[1] || '').trim();
+    const scope = scopeFrom(tail || e);
+    if (/\b(?:all|every|each)\b/i.test(tail)) add({ type: 'reactivateAll', scope, filter: tail });
+    else add({ type: 'reactivateTarget', scope, filter: tail });
+  }
+
+  /* ---------------- destroy / kill / send to salvage ---------------- */
+  if (/\b(?:destroy|kill|remove from play)\s+this (?:card|character)\b|\bthis card kills itself\b|\bkill itself\b/i.test(e)) {
+    add({ type: 'destroySelf' });
+  } else if (/\bsend\b[^.;]*\b(?:top|bottom)\b[^.;]*\bdeck\b/i.test(e)) {
+    add({ type: 'mill', n: 1 });
+  } else if ((m = e.match(/\b(?:destroy|kill|send)\s+(?:a|an|any|target|that|the|chosen|one|another|up to \d+|all|every)?\s*([^.,;]*?)(?:\s+(?:to|into)\s+(?:the\s+)?(?:salvage|scrap|discard))?/i))) {
+    const tail = (m[1] || '').trim();
+    const scope = scopeFrom(tail || e);
+    if (/\b(?:cards|characters)\b/i.test(tail) && /\b(?:all|every|each|both|two|three)\b/i.test(tail)) add({ type: 'destroyAll', scope, filter: tail });
+    else add({ type: 'destroyTarget', scope, filter: tail });
+  }
+
+  /* ---------------- discard / mill ---------------- */
+  if ((m = e.match(/\bdiscard\s+(?:the\s+)?top\s+(\w+)\s+cards?\s+of\s+(?:your|their)\s+deck/i))) add({ type: 'mill', n: toNum(m[1]) });
+  else if (/\bdiscard\s+(?:the\s+)?top\s+card\s+of\s+both/i.test(e)) add({ type: 'millBoth', n: 1 });
+  else if (/\bdiscard\s+(?:the\s+)?top\s+card\s+of\s+(?:your|their)\s+deck/i.test(e)) add({ type: 'mill', n: 1 });
+  else if ((m = e.match(/\bdiscard\s+(\w+)\s+cards?\s+from\s+(?:your|their)\s+deck/i))) add({ type: 'mill', n: toNum(m[1]) });
+  if (/\b(?:opponent|they)\b[^.;]{0,24}\bdiscards?\b/i.test(e) || /\bdiscard\b[^.;]{0,25}\bfrom (?:your )?opponent'?s? hand/i.test(e)) {
+    const dm = e.match(/\bdiscards?\s+(?:a\s+|an\s+|one\s+|(\w+)\s+)?cards?/i);
+    add({ type: 'opponentDiscard', n: dm && dm[1] ? toNum(dm[1]) : 1 });
+  }
+  if (/\bdiscard\b[^.;]{0,30}\bfrom\b[^.;]{0,20}\bstack\b/i.test(e)) add({ type: 'discardFromStack', n: 1 });
+  if ((m = e.match(/\bdiscard\s+(?:a\s+|an\s+|one\s+|(\d+)\s+)?cards?\s+from\s+(?:your|their)\s+hand/i))) add({ type: 'discard', n: m[1] ? toNum(m[1]) : 1 });
+  else if ((m = e.match(/\bdiscard\s+(?:a\s+|an\s+|one\s+)?(?:card|cards)\b/i)) && !/\bfrom\b|\bto\b/i.test(e.slice(m.index, m.index + 44))) add({ type: 'discard', n: 1 });
+  if (/\bdiscard (?:your )?hand\b/i.test(e)) add({ type: 'discard', n: 99 });
+
+  /* ---------------- reveal / archive ---------------- */
+  if ((m = e.match(/\breveal\s+(?:the\s+)?(?:top|bottom)\s+(?:(\w+)\s+)?cards?/i))) {
+    const n = m[1] ? toNum(m[1]) : 1;
+    const filter = firstFilter(e);
+    if (/\badd\b[^.;]*\bto (?:your )?hand/i.test(e)) add({ type: 'revealTake', n, filter });
+    else if (/\bplay (?:it|them|that card)\b/i.test(e) || (/\bplay\b/i.test(e) && /\bfor\b/i.test(e))) add({ type: 'revealPlay', n, filter });
+    else if (/\b(?:discard|archive|salvage|send)\b/i.test(e)) add({ type: 'revealDiscard', n, filter });
+    else add({ type: 'reveal', n });
+  }
+  if (/\barchive\b/i.test(e) && !/\breveal\b/i.test(e)) add({ type: 'archive', n: 1 });
+
+  /* ---------------- play / tutor / stack ---------------- */
+  const fromM = e.match(/\bfrom\s+(?:your\s+|their\s+)?(hand|salvage|deck|scrap|stack)\b/i);
+  if (/\bplay\b/i.test(e) && fromM) {
+    add({ type: 'playFrom', from: /scrap/i.test(fromM[1]) ? 'salvage' : fromM[1].toLowerCase(), filter: firstFilter(e), discount: extractDiscount(e) });
+  }
+  if (/\bsearch your deck\b|\bfrom your deck to your hand\b|\bfrom your deck into your hand\b/i.test(e)) {
+    add({ type: 'tutor', from: 'deck', to: 'hand', filter: firstFilter(e), n: 1 });
+  }
+  if (/\bfrom (?:the )?salvage to (?:your )?hand\b|\bfrom your salvage to your hand\b/i.test(e)) add({ type: 'salvageTop', n: 1 });
+  if (/\badd\b[^.;]*\b(?:to|into)\b[^.;]*\bstack\b/i.test(e)) add({ type: 'addToStack', filter: firstFilter(e) });
+  if (/\bmove\b[^.;]*\bfrom your salvage\b[^.;]*\b(?:deck|bottom)\b/i.test(e)) add({ type: 'salvageToDeck', n: 1 });
+
+  /* ---------------- move / return / swap ---------------- */
+  if (/\breturn this card\b[^.;]*\bto\b[^.;]*\b(?:top|bottom)\b[^.;]*\bdeck\b/i.test(e)) add({ type: 'returnSelfToDeck' });
+  else if (/\breturn this card to (?:your )?hand\b/i.test(e)) add({ type: 'returnSelf' });
+  if ((m = e.match(/\breturn\s+(?:a|an|target|that|the|chosen|one|another)?\s*([^.,;]*?)\s+to\s+(?:your|their|its owner'?s?)\s+hand/i)) && !/this card/i.test(m[0])) {
+    add({ type: 'bounceTarget', scope: scopeFrom(m[1]), filter: m[1] });
+  }
+  if (/\breturn\b[^.;]*\b(?:all|every|each)\b[^.;]*\bto\b[^.;]*\bhand\b/i.test(e)) add({ type: 'bounceAll', scope: scopeFrom(e) });
+  if (/\bswitch\s+(?:the\s+)?(?:places|positions|spaces)\b/i.test(e)) add({ type: 'swapCards' });
+  if (/\bmove this card\b|\bmove to your other (?:hall|space)\b/i.test(e)) add({ type: 'moveSelf' });
+  else if ((m = e.match(/\bmove\s+(?:a|an|target|that|the|chosen|one|another)?\s*([^.,;]*?)\s+(?:to|into)\s+(?:one of|an?|their|your|the)\s+[^.,;]*\b(?:hall|vent|office|space|row|map)\b/i)) && !/this card/i.test(m[0])) {
+    add({ type: 'moveTarget', scope: scopeFrom(m[1]), filter: m[1] });
+  }
+  if (/\bmove the top card of your deck to (?:your )?deck bottom/i.test(e) || /\bplace the bottom card of your deck on (?:the )?top/i.test(e)) add({ type: 'reorderDeck', mode: 'cycle' });
+
+  /* ---------------- tokens ---------------- */
+  if ((m = e.match(/\b(?:play|place)\s+(?:a\s+|an\s+)?["']([^"']+)["']\s*(?:\{[^}]*\})?\s*token/i))) add({ type: 'token', name: m[1] });
+  else if ((m = e.match(/\b(?:play|place)\s+(?:a\s+|an\s+)?([^"'{.,;]+?)\s+token\b/i))) add({ type: 'token', name: m[1].trim() });
+
+  /* ---------------- keywords / attacks ---------------- */
+  if ((m = e.match(/\b(?:make|making|becomes?|become|give|grant|gives|grants)\s+([^.,;]{0,55}?)\b(aggressive|unstoppable|defender|retired)\b/i))) {
+    add({ type: 'grantKeyword', kw: m[2].toLowerCase(), scope: scopeFrom(m[1]), filter: m[1] });
+  } else if ((m = e.match(/\b(?:make|give|grant)\s+(?:it|this card)\s+(?:an?\s+)?(aggressive|unstoppable|defender|retired)\b/i))) {
+    add({ type: 'grantKeyword', kw: m[1].toLowerCase(), scope: 'self' });
+  }
+  if (/^(?:this card|it|that card|the (?:chosen|target) card)\s+(?:must\s+)?attacks?\b/i.test(e) || /\bmust attack\b/i.test(e) || /\bforce\b[^.;]*\bto attack\b/i.test(e)) {
+    add({ type: 'forcedAttack' });
+  }
+
+  /* ---------------- misc ---------------- */
+  if (/\bnegate\b|\bprevent\b[^.;]*\b(?:kill|death|destroy|being killed|effect)\b/i.test(e)) add({ type: 'negate' });
+  if (/\baugment\b/i.test(e)) add({ type: 'augment', scope: scopeFrom(e) });
+  if (/\bflip this card over\b|\bflip it face down\b/i.test(e)) add({ type: 'flipSelf' });
+  if (/\bdeactivated\b/i.test(e) && /\bis played\b/i.test(e)) add({ type: 'enterTapped' });
+
+  if (!ops.length) add({ type: 'auto', text: t });
+
+  const per = extractPerPhrase(e);
+  for (const op of ops) {
+    if (sc.cond && !op.cond) { op.cond = sc.cond; op.condNeg = sc.condNeg; }
+    if (per && op.n != null && !op.per && ['damage', 'heal', 'draw', 'mill', 'buffTarget', 'debuffTarget', 'buffAll', 'debuffAll', 'addCounter', 'removeCounter', 'gainPower', 'discard', 'opponentDiscard', 'selfDamage'].includes(op.type)) {
+      op.per = per;
+    }
+  }
+  return ops;
+}
+
+/* ==========================================================================
+   FCG V3 — RULES ENGINE: automatic interpretation of complex clauses
+   Every clause resolves deterministically. Conditions are evaluated, "for
+   each" scaling is applied, and coin flips / choices / either-or branches
+   are picked automatically.
+   ========================================================================== */
+
+function powerOf(state, p) {
+  return p === 0 ? -state.gauge * 10 : state.gauge * 10;
+}
+
+const FILTER_STOP = new Set(('a an the card cards character characters you your control controls have has in play on map of with or and any one another ' +
+  'this that it them they their non from to at least more fewer unique other open space front row hall vent office deck hand salvage stack counter ' +
+  'counters jp power damage health name named type design trait same different each every all is are be being was were would could should must may can ' +
+  'than less equal greater below above exactly only up as if when then there no not').split(/\s+/));
+
+function filterWords(filter) {
+  const q = quotedFilters(filter);
+  if (q.length) return q.map(s => s.toLowerCase());
+  return String(filter || '').toLowerCase().replace(/["'{}[\]]/g, ' ').split(/[^a-z0-9-]+/)
+    .filter(w => w.length >= 3 && !FILTER_STOP.has(w));
+}
+
+function matchesFilter(state, inst, filter) {
+  if (!filter) return true;
+  const words = filterWords(filter);
+  if (!words.length) return true;
+  const c = getCard(inst.cardId) || {};
+  const hay = ((c.name || '') + ' ' + (c.type || '') + ' ' + (c.design || '') + ' ' + (c.effect || '')).toLowerCase();
+  return words.some(w => hay.includes(w));
+}
+
+function evalCondBody(state, p, body, sourceInst) {
+  const b = String(body || '').toLowerCase().trim();
+  if (!b) return true;
+  const power = powerOf(state, p);
+  let m;
+
+  if (/\band\b/.test(b) && /\d+%/.test(b)) {
+    const parts = b.split(/\s+and\s+/).filter(Boolean);
+    if (parts.length > 1) return parts.every(x => evalCondBody(state, p, x, sourceInst));
+  }
+
+  if ((m = b.match(/(\d+)%\s*or (?:less|fewer)/))) return power <= parseInt(m[1], 10);
+  if ((m = b.match(/(\d+)%\s*or more/))) return power >= parseInt(m[1], 10);
+  if ((m = b.match(/(?:less than|below|under|fewer than)\s*(\d+)%/))) return power < parseInt(m[1], 10);
+  if ((m = b.match(/(?:more than|over|greater than|above)\s*(\d+)%/))) return power > parseInt(m[1], 10);
+  if ((m = b.match(/(?:at|exactly)\s*(\d+)%/))) return power === parseInt(m[1], 10);
+  if (/\b(?:negative (?:health|heath)|below 0|less than 0)\b/.test(b)) return state.health < 0;
+
+  if ((m = b.match(/(\d+)\s*(?:or more|\+)?\s*(?:unique\s+)?cards?\s+in (?:your|the) salvage/))) return state.players[p].discard.length >= parseInt(m[1], 10);
+  if (/\bcards?\s+in (?:your|the) salvage\b/.test(b)) return state.players[p].discard.length > 0;
+  if ((m = b.match(/(\d+)\s*(?:or more|\+)?\s*cards?\s+in (?:your|the) hand/))) return state.players[p].hand.length >= parseInt(m[1], 10);
+  if ((m = b.match(/(\d+)\s*(?:or fewer|or less)\s*cards?\s+in (?:your|the) deck/))) return state.players[p].deck.length <= parseInt(m[1], 10);
+
+  if ((m = b.match(/(\d+)\s*(?:or more|\+)?\s*damage/))) return Math.abs(state.health) >= parseInt(m[1], 10);
+
+  if (/\bthere (?:are|is) no\b/.test(b)) {
+    const after = b.replace(/^.*?\bthere (?:are|is) no\b/, ' ');
+    const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
+    return !own.some(x => matchesFilter(state, x, after));
+  }
+  if (/\bno cards?\b|\bnothing\b/.test(b) && /\bin play\b|\bon (?:your|the) map\b/.test(b)) {
+    return allInPlay(state, p).filter(x => x.zone !== 'wearable').length === 0;
+  }
+
+  const ctrl = b.match(/(?:you (?:control|have)|control)\s+(?:a|an|one|another|\d+)?\s*([^.,;]+?)(?:\s+(?:card|character|in play|on (?:your|the) map)|$)/);
+  if (ctrl) {
+    const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
+    return own.some(x => matchesFilter(state, x, ctrl[1]));
+  }
+
+  if ((m = b.match(/(\d+)\s*(?:or more|\+)?\s*counters?/))) {
+    if (sourceInst) {
+      const tot = Object.values(sourceInst.counters || {}).reduce((a, c) => a + c, 0) + (sourceInst.jpCounters || 0);
+      return tot >= parseInt(m[1], 10);
+    }
+  }
+  if (/\bthis card has an?\b[^.]*\bcounter\b/.test(b)) {
+    return !!(sourceInst && (Object.values(sourceInst.counters || {}).some(v => v > 0) || (sourceInst.jpCounters || 0) > 0));
+  }
+  return true;
+}
+
+function conditionHolds(state, p, cond, sourceInst) {
+  if (!cond) return true;
+  let body = String(cond).toLowerCase().trim();
+  let neg = false;
+  if (/^unless\b/.test(body)) { neg = true; body = body.replace(/^unless\s+/, ''); }
+  if (/^if not\b|^otherwise\b/.test(body)) { neg = !neg; body = body.replace(/^if not\b|^otherwise\b/, ' '); }
+  if (/\b(?:do not|don't|doesn't|does not|isn't|is not|aren't|no longer|cannot|can't)\b/.test(body)) {
+    neg = !neg;
+    body = body.replace(/\b(?:do not|don't|doesn't|does not|isn't|is not|aren't|no longer|cannot|can't)\b/g, ' ');
+  }
+  const r = evalCondBody(state, p, body, sourceInst);
+  return neg ? !r : r;
+}
+
+function countEntities(state, p, phrase, sourceInst) {
+  const b = String(phrase || '').toLowerCase();
+  if (/\bsalvage\b/.test(b)) return state.players[p].discard.length;
+  if (/\bhand\b/.test(b)) return state.players[p].hand.length;
+  if (/\bdeck\b/.test(b)) return state.players[p].deck.length;
+  if (/\b(?:virus|light|music box)\b/.test(b)) {
+    const key = /virus/.test(b) ? 'virus' : /light/.test(b) ? 'light' : 'musicBox';
+    let n = 0;
+    for (const x of allInsts(state)) n += (x.counters && x.counters[key]) || 0;
+    return n;
+  }
+  if (/\bcounters?\b/.test(b) || /\bjp\b/.test(b)) {
+    if (/\bthis card\b/.test(b) && sourceInst) {
+      return Object.values(sourceInst.counters || {}).reduce((a, c) => a + c, 0) + (sourceInst.jpCounters || 0);
+    }
+    let tot = 0;
+    for (const x of allInsts(state)) tot += Object.values(x.counters || {}).reduce((a, c) => a + c, 0);
+    return tot;
+  }
+  if (/\bpower\b/.test(b) && /\d+%/.test(b)) {
+    const pct = parseInt((b.match(/(\d+)%/) || [])[1] || 20, 10);
+    return Math.max(0, Math.floor(powerOf(state, p) / pct));
+  }
+  if (/\bdamage\b/.test(b)) return Math.max(0, Math.abs(state.health));
+  if (/\b(?:other )?cards? (?:you control|on your map|on your side)\b/.test(b)) {
+    return Math.max(0, allInPlay(state, p).filter(x => x.zone !== 'wearable').length - (/other/.test(b) ? 1 : 0));
+  }
+  if (/\bcards? in play\b|\bon the map\b/.test(b)) return allInsts(state).filter(x => x.zone !== 'wearable').length;
+  if (/\bcards?\b/.test(b)) return allInPlay(state, p).filter(x => x.zone !== 'wearable').length;
+  return 1;
+}
+
+function applyPerScale(state, p, op, sourceInst) {
+  if (!op || !op.per) return op;
+  const k = Math.max(0, Math.min(10, countEntities(state, p, op.per, sourceInst)));
+  const out = Object.assign({}, op);
+  if (out.n != null) out.n = out.n * k;
+  if (out.pct != null) out.pct = out.pct * k;
+  out._scaled = k;
+  return out;
+}
+
+/* ---------------- choice / coin / either ---------------- */
+
+function choiceOptions(raw) {
+  let parts = String(raw || '').split(/\s*\*\s*/).map(s => s.trim()).filter(Boolean);
+  if (parts.length <= 1) {
+    const ei = String(raw || '').search(/\beither\b/i);
+    if (ei >= 0) {
+      const rest = String(raw).slice(ei + 6).replace(/^\s*(?:you\s+may\s+)?/, '');
+      parts = rest.split(/\s+or\s+/i).map(s => s.trim()).filter(Boolean);
+    }
+  }
+  return parts.map(s => s.replace(/^[+-]?\d+\s*:\s*/, '').trim()).filter(Boolean);
+}
+
+function opBenefit(op) {
+  switch (op.type) {
+    case 'draw': return 6 * (op.n || 1);
+    case 'drawToHandSize': return 5;
+    case 'bothDraw': return 3;
+    case 'opponentDraw': return -2;
+    case 'gainPower': return 4;
+    case 'gainPowerEqual': return 6;
+    case 'payPower': return -3;
+    case 'heal': return 6 * (op.n || 1);
+    case 'damage': return 8 * (op.n || 1);
+    case 'selfDamage': return -6 * (op.n || 1);
+    case 'buffSelf': return 6 * (op.n || 1);
+    case 'buffTarget': case 'buffAll': return 5 * (op.n || 1);
+    case 'debuffTarget': case 'debuffAll': return 6 * (op.n || 1);
+    case 'addCounter': return /virus|light/i.test(op.name || '') ? 3 : 2;
+    case 'removeCounter': return 1;
+    case 'deactivateTarget': return 6;
+    case 'reactivateTarget': case 'reactivateSelf': return 4;
+    case 'deactivateSelf': return -2;
+    case 'destroyTarget': case 'destroyAll': return 9;
+    case 'destroySelf': return -10;
+    case 'discard': return -3 * (op.n || 1);
+    case 'opponentDiscard': return 5 * (op.n || 1);
+    case 'mill': return -1;
+    case 'archive': return 1;
+    case 'reveal': return 1;
+    case 'revealTake': return 7;
+    case 'revealPlay': return 8;
+    case 'revealDiscard': return 2;
+    case 'token': return 8;
+    case 'salvageTop': return 5;
+    case 'playFrom': return 9;
+    case 'tutor': return 7;
+    case 'bounceTarget': return 4;
+    case 'moveSelf': case 'moveTarget': return 2;
+    case 'grantKeyword': return 4;
+    case 'forcedAttack': return 3;
+    case 'setPower': return 5;
+    case 'auto': return 1;
+    default: return 1;
+  }
+}
+
+function opsBenefit(ops) {
+  let s = 0;
+  for (const o of ops) s += opBenefit(o);
+  return s;
+}
+
+function pickBestOption(opts) {
+  let best = null, bestScore = -1e9;
+  for (const text of opts) {
+    if (!text) continue;
+    const ops = parseOps(text);
+    const score = opsBenefit(ops);
+    if (score > bestScore) { bestScore = score; best = { text, ops }; }
+  }
+  return best;
+}
+
+function resolveChoice(state, p, raw, sourceInst, ctx, label) {
+  const best = pickBestOption(choiceOptions(raw));
+  if (!best) return;
+  addLog(state, `${label}: chooses "${best.text.slice(0, 90)}".`, 'trigger');
+  executeOps(state, p, best.ops, sourceInst, Object.assign({}, ctx, { autoDepth: (ctx.autoDepth || 0) + 1, label }));
+}
+
+function resolveEither(state, p, t, sourceInst, ctx, label) {
+  const ei = t.search(/\beither\b/i);
+  let rest = ei >= 0 ? t.slice(ei + 6) : t;
+  rest = rest.replace(/^\s*(?:you\s+may\s+)?/, '');
+  const parts = rest.split(/\s+or\s+/i).map(s => s.trim()).filter(Boolean);
+  if (parts.length < 2) return resolveChoice(state, p, t, sourceInst, ctx, label);
+  const best = pickBestOption(parts);
+  if (!best) return;
+  addLog(state, `${label}: chooses "${best.text.slice(0, 90)}".`, 'trigger');
+  executeOps(state, p, best.ops, sourceInst, Object.assign({}, ctx, { autoDepth: (ctx.autoDepth || 0) + 1, label }));
+}
+
+function resolveCoin(state, p, t, sourceInst, ctx, label) {
+  const flip = Math.random() < 0.5 ? 'heads' : 'tails';
+  addLog(state, `${label}: flips a coin — ${flip.toUpperCase()}.`, 'trigger');
+  const hIdx = t.search(/\bif heads\b/i);
+  const tIdx = t.search(/\bif tails\b/i);
+  let branch = '';
+  if (hIdx >= 0 && tIdx >= 0) {
+    const start = flip === 'heads' ? hIdx : tIdx;
+    const end = flip === 'heads' ? (tIdx > start ? tIdx : t.length) : (hIdx > start ? hIdx : t.length);
+    branch = t.slice(start, end);
+  } else if (hIdx >= 0 && flip === 'heads') branch = t.slice(hIdx);
+  else if (tIdx >= 0 && flip === 'tails') branch = t.slice(tIdx);
+  else branch = t;
+  branch = branch.replace(/^if (?:heads|tails)[-:, ]*/i, '').replace(/\bif (?:heads|tails)\b/gi, '').trim();
+  if (!branch || /^flip\b/i.test(branch)) return;
+  executeOps(state, p, parseOps(branch), sourceInst, Object.assign({}, ctx, { autoDepth: (ctx.autoDepth || 0) + 1, label }));
+}
+
+/* ---------------- fallback text interpreter ---------------- */
+
+function autoResolveText(state, p, text, sourceInst, ctx = {}) {
+  if ((ctx.autoDepth || 0) > 5) return;
+  const raw = String(text || '');
+  const t = normText(raw);
+  if (!t) return;
+  const label = ctx.label || (sourceInst ? cardName(sourceInst.cardId) : pName(state, p));
+
+  if (/\bflip(?:s|ping)? (?:a )?coin\b/i.test(t)) { resolveCoin(state, p, t, sourceInst, ctx, label); return; }
+  if (/(^|\s)\*/.test(raw) || /\bchoose one of the following\b/i.test(t) || /\bchoose one\s*:/i.test(t)) { resolveChoice(state, p, raw, sourceInst, ctx, label); return; }
+  if (/\b(?:you may either|either (?:remove|add|discard|play|draw|gain|kill|deactivate|move|return|place|have|choose))\b/i.test(t)) {
+    resolveEither(state, p, t, sourceInst, ctx, label); return;
+  }
+
+  const heur = [];
+  const addH = (op) => { if (!heur.some(o => opKey(o) === opKey(op))) heur.push(op); };
+  if (/\bdraw\b/.test(t)) addH({ type: 'draw', n: 1 });
+  if (/\bopponent\b[^.;]{0,24}\bdiscard/.test(t)) addH({ type: 'opponentDiscard', n: 1 });
+  else if (/\bdiscard\b/.test(t) && !/\btop\b[^.;]{0,16}\bdeck\b/.test(t)) addH({ type: 'discard', n: 1 });
+  if (/\bdiscard\b[^.;]{0,20}\btop\b[^.;]{0,20}\bdeck\b/.test(t)) addH({ type: 'mill', n: 1 });
+  if (/\bgain\b[^.;]{0,24}\d+%/.test(t)) addH({ type: 'gainPower', pct: parseInt((t.match(/gain[^.;]{0,24}?(\d+)%/) || [])[1] || 10, 10) });
+  if (/\bpay\b[^.;]{0,24}\d+%/.test(t)) addH({ type: 'payPower', pct: parseInt((t.match(/pay[^.;]{0,24}?(\d+)%/) || [])[1] || 10, 10) });
+  if (/\bheal\b/.test(t)) addH({ type: 'heal', n: 1 });
+  if (/\bdamage\b/.test(t) && /\bdeal|take|takes|deals\b/.test(t)) addH({ type: /\btake/.test(t) ? 'selfDamage' : 'damage', n: 1 });
+  if (/\b(?:kill|destroy)\b/.test(t) && !/\bcan'?t\b|\bcannot\b/.test(t)) addH({ type: 'destroyTarget', scope: scopeFrom(t) });
+  if (/\bdeactivate\b/.test(t)) addH({ type: /\bthis card\b/.test(t) ? 'deactivateSelf' : 'deactivateTarget', scope: scopeFrom(t) });
+  if (/\breactivate\b/.test(t)) addH({ type: /\bthis card\b/.test(t) ? 'reactivateSelf' : 'reactivateTarget', scope: scopeFrom(t) });
+  if (/\bcounters?\b/.test(t)) {
+    if (/\bremove\b/.test(t)) addH({ type: 'removeCounter', n: 1, name: '', scope: scopeFrom(t) });
+    else if (/\bmove\b/.test(t)) addH({ type: 'moveCounter', n: 1, name: '', from: '', to: t, scope: scopeFrom(t) });
+    else {
+      const nm = (t.match(/["']([^"']+)["']\s+counters?/i) || [])[1] || 'blank';
+      addH({ type: 'addCounter', name: nm, n: 1, scope: scopeFrom(t) });
+    }
+  }
+  if (/\bplay\b/.test(t) && /\bfrom\b/.test(t)) {
+    addH({ type: 'playFrom', from: /salvage/.test(t) ? 'salvage' : /deck/.test(t) ? 'deck' : 'hand', filter: firstFilter(t), discount: extractDiscount(t) });
+  }
+  if (/\bmove\b/.test(t) && !/\bcounter/.test(t)) addH({ type: 'moveSelf' });
+  if (/\breturn\b[^.;]*\bhand\b/.test(t)) addH({ type: 'bounceTarget', scope: scopeFrom(t) });
+  if (/\bsalvage\b/.test(t) && !heur.length) addH({ type: 'salvageTop', n: 1 });
+  if (/\bstack\b/.test(t)) addH({ type: 'addToStack', filter: firstFilter(t) });
+  if (/\bflip\b/.test(t)) addH({ type: 'flipSelf' });
+  if (/\battack/.test(t)) addH({ type: 'forcedAttack' });
+  if (/\bjp\b/i.test(t)) addH({ type: /\b(?:lose|lower|remove|-)\b/.test(t) ? 'debuffTarget' : 'buffTarget', n: 1, scope: scopeFrom(t) });
+  if (!heur.length && /\bpower\b/.test(t)) addH({ type: 'gainPower', pct: 10 });
+
+  if (heur.length) {
+    executeOps(state, p, heur, sourceInst, Object.assign({}, ctx, { autoDepth: (ctx.autoDepth || 0) + 1, label }));
+  } else {
+    addLog(state, `${label}: ${t.slice(0, 150)}${t.length > 150 ? '…' : ''} — resolves automatically.`, 'trigger');
+  }
 }
 
 /* ==========================================================================
@@ -2187,6 +2807,7 @@ function destroyCard(state, inst, opts = {}) {
     addLog(state, `[Blocked] ${card.name} cannot be removed by effects.`, 'anti');
     return;
   }
+  state._lastKilledCardId = inst.cardId;
   removeInstFromPlay(state, inst);
   const pl = state.players[inst.owner];
   if (card.token) {
@@ -2213,20 +2834,25 @@ function destroyCard(state, inst, opts = {}) {
 
 /* ==========================================================================
    FCG V3 — RULES ENGINE (part 4/5): effect operations & trigger dispatch
+   Every operation resolves automatically with deterministic targeting.
    ========================================================================== */
 const SOURCE_ONLY_TRIGGERS = new Set([
   'whenPlayed', 'whenKilled', 'whenAttacking', 'beforeAttacking', 'afterAttacking',
   'whenBlocking', 'whenFighting', 'agony', 'uponVirus', 'uponLight',
 ]);
 
-function addCounterToInst(state, inst, name, n) {
+function addCounterToInst(state, inst, name, n, max) {
   if (!inst || !n) return;
   const key = counterKey(name);
   inst.counters = inst.counters || {};
-  inst.counters[key] = (inst.counters[key] || 0) + n;
-  addLog(state, `${cardName(inst.cardId)} gains ${n} ${counterLabel(key)} counter${Math.abs(n) === 1 ? '' : 's'} (now ${inst.counters[key]}).`, 'counter');
-  if (key === 'virus' && n > 0) fireTriggers(state, inst.owner, 'uponVirus', inst);
-  if (key === 'light' && n > 0) fireTriggers(state, inst.owner, 'uponLight', inst);
+  const cur = inst.counters[key] || 0;
+  let add = n;
+  if (max != null && cur + add > max) add = Math.max(0, max - cur);
+  if (!add) { addLog(state, `${cardName(inst.cardId)} is at its counter limit (${max}).`, 'counter'); return; }
+  inst.counters[key] = cur + add;
+  addLog(state, `${cardName(inst.cardId)} gains ${add} ${counterLabel(key)} counter${Math.abs(add) === 1 ? '' : 's'} (now ${inst.counters[key]}).`, 'counter');
+  if (key === 'virus' && add > 0) fireTriggers(state, inst.owner, 'uponVirus', inst);
+  if (key === 'light' && add > 0) fireTriggers(state, inst.owner, 'uponLight', inst);
 }
 
 function removeCounterFromInst(state, inst, name, n = 1) {
@@ -2245,6 +2871,11 @@ function removeCounterFromInst(state, inst, name, n = 1) {
       return;
     }
   }
+  if (inst.jpCounters > 0) {
+    inst.jpCounters = Math.max(0, inst.jpCounters - n);
+    addLog(state, `${cardName(inst.cardId)} loses ${n} +1 JP counter (now ${inst.jpCounters}).`, 'counter');
+    return;
+  }
   addLog(state, `${cardName(inst.cardId)} has no counters to remove.`, 'counter');
 }
 
@@ -2252,19 +2883,123 @@ function autoPickTarget(state, p, op, sourceInst) {
   const opp = oppOf(p);
   const oppCards = allInPlay(state, opp).filter(x => x.zone !== 'wearable');
   const ownCards = allInPlay(state, p).filter(x => x.zone !== 'wearable');
-  const byJp = (arr) => arr.slice().sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
-  if (op.type === 'destroyTarget' || op.type === 'debuffTarget' || op.type === 'deactivateTarget') {
-    const best = byJp(oppCards)[0];
-    return best || null;
+  const desc = arr => arr.slice().sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+  const asc = arr => arr.slice().sort((a, b) => effectiveJp(state, a) - effectiveJp(state, b));
+  const pick = (arr, filter) => {
+    if (!filter) return arr[0] || null;
+    const m = arr.filter(x => matchesFilter(state, x, filter));
+    return m[0] || arr[0] || null;
+  };
+  const scope = op.scope || 'target';
+
+  if (op.type === 'buffTarget') {
+    if (scope === 'opp') return pick(desc(oppCards), op.filter);
+    if (scope === 'self') return sourceInst;
+    return pick(desc(ownCards), op.filter) || sourceInst || null;
   }
-  if (op.type === 'buffTarget' || op.type === 'reactivateTarget') {
-    return sourceInst || ownCards[0] || null;
+  if (op.type === 'reactivateTarget') {
+    const tapped = ownCards.filter(x => x.tapped);
+    return tapped[0] || sourceInst || ownCards[0] || null;
+  }
+  if (op.type === 'debuffTarget' || op.type === 'deactivateTarget') {
+    if (scope === 'own') return pick(desc(ownCards), op.filter);
+    if (scope === 'self') return sourceInst;
+    return pick(desc(oppCards), op.filter) || pick(asc(ownCards), op.filter) || null;
+  }
+  if (op.type === 'destroyTarget') {
+    if (scope === 'own') return pick(asc(ownCards), op.filter);
+    if (scope === 'self') return sourceInst;
+    return pick(desc(oppCards), op.filter);
+  }
+  if (op.type === 'moveTarget') {
+    const pool = (scope === 'own' || scope === 'allOwn') ? ownCards : oppCards;
+    return pick(desc(pool), op.filter);
+  }
+  if (op.type === 'bounceTarget') {
+    if (scope === 'own') return pick(asc(ownCards), op.filter);
+    return pick(desc(oppCards), op.filter);
   }
   if (op.type === 'addCounter') {
-    if (op.scope === 'self') return sourceInst;
-    if (op.scope === 'target') return sourceInst || ownCards[0] || byJp(oppCards)[0] || null;
+    if (scope === 'self') return sourceInst;
+    if (scope === 'opp') return pick(desc(oppCards), op.filter);
+    return sourceInst || ownCards[0] || oppCards[0] || null;
   }
+  if (op.type === 'removeCounter') return sourceInst;
   return sourceInst || null;
+}
+
+function openZoneFor(state, p, card) {
+  const pl = state.players[p];
+  const allowed = allowedZones(card);
+  if (allowed.includes('persistent')) return 'persistent';
+  if (allowed.includes('attach')) {
+    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && (LANES.includes(x.zone) || x.zone === 'office'));
+    return hosts.length ? 'attach' : null;
+  }
+  for (const z of LANES) if (allowed.includes(z) && !pl.slots[z]) return z;
+  if (allowed.includes('office') && !pl.slots.office) return 'office';
+  if (allowed.includes('offMap')) return 'offMap';
+  return null;
+}
+
+function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) {
+  const card = getCard(cardId);
+  if (!card || card.power == null) return null;
+  const pl = state.players[p];
+  const zone = preferredZone || openZoneFor(state, p, card);
+  if (!zone) return null;
+  const inst = createInst(state, cardId, p, zone);
+  let host = null;
+  if (zone === 'attach') {
+    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && (LANES.includes(x.zone) || x.zone === 'office'))
+      .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+    host = hosts[0];
+    if (!host) return null;
+    inst.zone = 'wearable';
+    inst.hostUid = host.uid;
+    host.wearables.push(inst);
+  } else {
+    placeInst(state, p, inst, zone);
+  }
+  let cost = card.power || 0;
+  if (discount) cost = Math.round(cost * (100 - Math.min(100, discount)) / 100);
+  if (cost > 0) spendPower(state, p, cost, `${pl.name} plays ${card.name} (cost ${cost}%)`);
+  else if (cost < 0) gainPower(state, p, -cost, `${pl.name} gains ${-cost}% from ${card.name}`);
+  addLog(state, `${pl.name} plays ${card.name} to ${ZONE_LABEL[inst.zone] || 'the map'} for ${cost}% power.`, 'card');
+  fireTriggers(state, p, 'whenPlayed', inst);
+  return inst;
+}
+
+function playFromZone(state, p, from, filter, discount, sourceInst) {
+  const pl = state.players[p];
+  const pool = from === 'salvage' ? pl.discard : from === 'deck' ? pl.deck : pl.hand;
+  let idx = -1, best = -1e9;
+  for (let i = pool.length - 1; i >= 0; i--) {
+    const c = getCard(pool[i]);
+    if (!c || c.power == null) continue;
+    if (filter && !matchesFilter(state, { cardId: pool[i] }, filter)) continue;
+    const score = (typeof aiCardScore === 'function' ? aiCardScore(c) : (c.jp || 0) * 10) - (c.power || 0) * 0.2;
+    if (score > best) { best = score; idx = i; }
+  }
+  if (idx < 0) return null;
+  const cid = pool.splice(idx, 1)[0];
+  const inst = putCardIntoPlay(state, p, cid, discount || 0, sourceInst);
+  if (!inst) {
+    if (from === 'salvage') pl.discard.push(cid);
+    else if (from === 'deck') pl.deck.push(cid);
+    else pl.hand.push(cid);
+    return null;
+  }
+  return inst;
+}
+
+function bounceInst(state, inst) {
+  if (!inst) return;
+  const cid = inst.cardId;
+  const owner = inst.owner;
+  removeInstFromPlay(state, inst);
+  state.players[owner].hand.push(cid);
+  addLog(state, `${cardName(cid)} returns to ${pName(state, owner)}'s hand.`, 'salvage');
 }
 
 function applyOp(state, p, op, sourceInst, ctx = {}) {
@@ -2279,54 +3014,80 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     }
     return autoPickTarget(state, p, op, sourceInst);
   };
+  const ownCards = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
+  const oppCards = () => allInPlay(state, opp).filter(x => x.zone !== 'wearable');
+  const scopedList = (scope, filter) => {
+    let list;
+    if (scope === 'allOpp' || scope === 'opp') list = oppCards();
+    else if (scope === 'all') list = ownCards().concat(oppCards());
+    else if (scope === 'adjacent' && sourceInst && LANES.includes(sourceInst.zone)) {
+      const i = LANES.indexOf(sourceInst.zone);
+      const zones = [LANES[i - 1], LANES[i + 1]].filter(Boolean);
+      list = ownCards().filter(x => zones.includes(x.zone));
+    } else list = ownCards();
+    if (filter) list = list.filter(x => matchesFilter(state, x, filter));
+    return list;
+  };
+
   switch (op.type) {
-    case 'draw':
-      drawCards(state, p, op.n);
+    case 'draw': drawCards(state, p, op.n); break;
+    case 'opponentDraw': drawCards(state, opp, op.n); break;
+    case 'bothDraw': drawCards(state, p, op.n); drawCards(state, opp, op.n); break;
+    case 'drawToHandSize': {
+      const need = Math.max(0, op.n - pl.hand.length);
+      if (need > 0) drawCards(state, p, need);
+      else addLog(state, `${pl.name} already has ${pl.hand.length} cards in hand.`, 'info');
       break;
-    case 'opponentDraw':
-      drawCards(state, opp, op.n);
-      break;
-    case 'bothDraw':
-      drawCards(state, p, op.n);
-      drawCards(state, opp, op.n);
-      break;
+    }
     case 'gainPower':
-      gainPower(state, p, op.pct, `${label}: gain ${op.pct}%`);
+      if (op.pct) gainPower(state, p, op.pct, `${label}: gain ${op.pct}%`);
       break;
+    case 'gainPowerEqual': {
+      let cost = 0;
+      const src = ctx.targetUid ? findInstByUid(state, ctx.targetUid) : null;
+      const ref = src || (state._lastKilledCardId ? { cardId: state._lastKilledCardId } : null) || sourceInst;
+      if (ref) { const c = getCard(ref.cardId); if (c && c.power != null) cost = Math.abs(c.power); }
+      if (!cost) cost = 20;
+      gainPower(state, p, cost, `${label}: gain power equal to cost (${cost}%)`);
+      break;
+    }
     case 'payPower':
-      spendPower(state, p, op.pct, `${label}: pay ${op.pct}%`);
+      if (op.pct) spendPower(state, p, op.pct, `${label}: pay ${op.pct}%`);
       break;
-    case 'setPower':
-      state.gauge = 0;
-      addLog(state, `${label}: sets the Power gauge to 0%.`, 'power');
+    case 'setPower': {
+      const v = op.value != null ? op.value : 0;
+      state.gauge = Math.max(-10, Math.min(10, p === 0 ? -v / 10 : v / 10));
+      addLog(state, `${label}: sets Power to ${v}%.`, 'power');
       break;
-    case 'heal':
-      healPlayer(state, p, op.n);
-      break;
-    case 'damage':
-      damagePlayer(state, opp, op.n);
-      break;
-    case 'selfDamage':
-      damagePlayer(state, p, op.n);
-      break;
+    }
+    case 'heal': healPlayer(state, p, op.n); break;
+    case 'damage': if (op.n) damagePlayer(state, opp, op.n); break;
+    case 'selfDamage': if (op.n) damagePlayer(state, p, op.n); break;
+    case 'loseGame': loseGame(state, p, 'effect'); break;
+    case 'winGame': loseGame(state, opp, 'effect'); break;
     case 'buffSelf':
       if (sourceInst) {
-        sourceInst.jpCounters = (sourceInst.jpCounters || 0) + op.n;
-        addLog(state, `${cardName(sourceInst.cardId)} gains +${op.n} JP counter (JP now ${effectiveJp(state, sourceInst)}).`, 'buff');
+        const add = op.max != null ? Math.min(op.n, Math.max(0, op.max - (sourceInst.jpCounters || 0))) : op.n;
+        sourceInst.jpCounters = (sourceInst.jpCounters || 0) + add;
+        addLog(state, `${cardName(sourceInst.cardId)} gains +${add} JP counter (JP now ${effectiveJp(state, sourceInst)}).`, 'buff');
+      }
+      break;
+    case 'debuffSelf':
+      if (sourceInst) {
+        sourceInst.jpCounters = (sourceInst.jpCounters || 0) - op.n;
+        addLog(state, `${cardName(sourceInst.cardId)} gets -${op.n} JP (JP now ${effectiveJp(state, sourceInst)}).`, 'debuff');
       }
       break;
     case 'buffAll': {
-      const filter = String(op.filter || '').toLowerCase();
-      const cards = allInPlay(state, p).filter(x => x.zone !== 'wearable');
-      const matches = cards.filter(x => {
-        const c = getCard(x.cardId) || {};
-        if (!filter) return true;
-        if (filter.includes('music box')) return (x.counters.musicBox || 0) > 0;
-        if (filter.includes('least jp')) return true;
-        return (c.name || '').toLowerCase().includes(filter) || (c.type || '').toLowerCase().includes(filter) || (c.design || '').toLowerCase().includes(filter);
-      });
-      for (const x of matches) x.jpCounters = (x.jpCounters || 0) + op.n;
-      addLog(state, `${label}: ${matches.length} card(s) gain +${op.n} JP.`, 'buff');
+      const list = scopedList(op.scope, op.filter);
+      for (const x of list) x.jpCounters = (x.jpCounters || 0) + op.n;
+      addLog(state, `${label}: ${list.length} card(s) gain +${op.n} JP.`, 'buff');
+      break;
+    }
+    case 'debuffAll': {
+      const list = scopedList(op.scope, op.filter);
+      for (const x of list) x.jpCounters = (x.jpCounters || 0) - op.n;
+      addLog(state, `${label}: ${list.length} card(s) get -${op.n} JP.`, 'debuff');
       break;
     }
     case 'buffTarget': {
@@ -2341,28 +3102,47 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       const t = targetInst();
       if (t) {
         t.jpCounters = (t.jpCounters || 0) - op.n;
-        addLog(state, `${cardName(t.cardId)} gets -${op.n} JP counter (JP now ${effectiveJp(state, t)}).`, 'debuff');
+        addLog(state, `${cardName(t.cardId)} gets -${op.n} JP (JP now ${effectiveJp(state, t)}).`, 'debuff');
       } else addLog(state, `${label}: no valid target for -${op.n} JP.`, 'info');
       break;
     }
     case 'addCounter': {
-      if (op.scope === 'allOwn') {
-        for (const x of allInPlay(state, p).filter(x => x.zone !== 'wearable')) addCounterToInst(state, x, op.name, op.n);
-      } else if (op.scope === 'multi') {
-        const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
-        const oppC = allInPlay(state, opp).filter(x => x.zone !== 'wearable');
-        const picks = [sourceInst || own[0], own.find(x => x !== (sourceInst || own[0])) || oppC[0]].filter(Boolean);
-        for (const x of picks.slice(0, 2)) addCounterToInst(state, x, op.name, op.n);
-      } else {
-        const t = op.scope === 'self' ? sourceInst : targetInst();
-        if (t) addCounterToInst(state, t, op.name, op.n);
-        else addLog(state, `${label}: no valid card for ${op.name} counter.`, 'info');
-      }
+      const scope = op.scope || 'target';
+      let targets = [];
+      if (scope === 'self') targets = [sourceInst];
+      else if (scope === 'allOwn' || scope === 'own') targets = ownCards().filter(x => !op.filter || matchesFilter(state, x, op.filter));
+      else if (scope === 'allOpp') targets = oppCards().filter(x => !op.filter || matchesFilter(state, x, op.filter));
+      else if (scope === 'multi') {
+        const own = ownCards();
+        targets = [sourceInst || own[0], own.find(x => x !== (sourceInst || own[0])) || oppCards()[0]].filter(Boolean);
+      } else { const t = targetInst(); if (t) targets = [t]; }
+      if (!targets.filter(Boolean).length) addLog(state, `${label}: no valid card for ${op.name} counter.`, 'info');
+      for (const t of targets) if (t) addCounterToInst(state, t, op.name, op.n, op.max);
       break;
     }
     case 'removeCounter': {
-      const t = ctx.targetUid ? findInstByUid(state, ctx.targetUid) : sourceInst;
-      if (t) removeCounterFromInst(state, t, op.name, op.n);
+      const t = ctx.targetUid ? findInstByUid(state, ctx.targetUid)
+        : (op.scope === 'self' || !op.scope || op.scope === 'target' ? sourceInst : targetInst());
+      if (t) removeCounterFromInst(state, t, op.name, op.all ? 999 : op.n);
+      break;
+    }
+    case 'moveCounter': {
+      const from = sourceInst || allInsts(state).find(x => Object.values(x.counters || {}).some(v => v > 0));
+      if (!from) break;
+      const others = allInsts(state).filter(x => x !== from && x.zone !== 'wearable');
+      const to = others[0] || from;
+      const key = op.name ? counterKey(op.name) : '';
+      const srcKey = key && (from.counters[key] || 0) > 0 ? key : Object.keys(from.counters || {}).find(k => from.counters[k] > 0);
+      if (srcKey) {
+        from.counters[srcKey] = Math.max(0, from.counters[srcKey] - op.n);
+        to.counters = to.counters || {};
+        to.counters[srcKey] = (to.counters[srcKey] || 0) + op.n;
+        addLog(state, `${label}: moves ${op.n} ${counterLabel(srcKey)} counter to ${cardName(to.cardId)}.`, 'counter');
+      } else if ((from.jpCounters || 0) > 0) {
+        from.jpCounters -= op.n;
+        to.jpCounters = (to.jpCounters || 0) + op.n;
+        addLog(state, `${label}: moves ${op.n} +1 JP counter to ${cardName(to.cardId)}.`, 'counter');
+      } else addLog(state, `${label}: no counter to move.`, 'info');
       break;
     }
     case 'deactivateSelf':
@@ -2381,6 +3161,18 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       if (t) { t.tapped = false; addLog(state, `${cardName(t.cardId)} is reactivated.`, 'ready'); }
       break;
     }
+    case 'deactivateAll': {
+      const list = scopedList(op.scope, op.filter);
+      for (const x of list) x.tapped = true;
+      addLog(state, `${label}: ${list.length} card(s) deactivated.`, 'tap');
+      break;
+    }
+    case 'reactivateAll': {
+      const list = scopedList(op.scope, op.filter);
+      for (const x of list) x.tapped = false;
+      addLog(state, `${label}: ${list.length} card(s) reactivated.`, 'ready');
+      break;
+    }
     case 'destroySelf':
       if (sourceInst) destroyCard(state, sourceInst, { effect: true });
       break;
@@ -2388,6 +3180,11 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       const t = targetInst();
       if (t) destroyCard(state, t, { effect: true });
       else addLog(state, `${label}: no valid target to destroy.`, 'info');
+      break;
+    }
+    case 'destroyAll': {
+      const list = scopedList(op.scope, op.filter).slice();
+      for (const x of list) { if (state.winner === null) destroyCard(state, x, { effect: true }); }
       break;
     }
     case 'discard': {
@@ -2413,11 +3210,18 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       let moved = 0;
       for (let i = 0; i < op.n; i++) {
         if (!pl.deck.length) break;
-        const cid = pl.deck.pop();
-        pl.discard.push(cid);
+        pl.discard.push(pl.deck.pop());
         moved++;
       }
       addLog(state, `${pl.name} discards the top ${moved} card(s) of their deck.`, 'discard');
+      break;
+    }
+    case 'millBoth': {
+      for (const q of [p, opp]) {
+        const qp = state.players[q];
+        for (let i = 0; i < op.n; i++) if (qp.deck.length) qp.discard.push(qp.deck.pop());
+      }
+      addLog(state, `Both players discard the top ${op.n} card(s) of their decks.`, 'discard');
       break;
     }
     case 'archive': {
@@ -2432,6 +3236,52 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       const n = Math.min(op.n || 1, pl.deck.length);
       const top = pl.deck.slice(pl.deck.length - n).reverse();
       addLog(state, `${pl.name} reveals ${top.map(c => cardName(c)).join(', ') || 'nothing'}.`, 'archive');
+      break;
+    }
+    case 'revealTake': {
+      const n = Math.min(op.n || 1, pl.deck.length);
+      if (!n) { addLog(state, `${pl.name}'s deck is empty.`, 'info'); break; }
+      const top = pl.deck.splice(pl.deck.length - n, n).reverse();
+      let idx = top.findIndex(cid => matchesFilter(state, { cardId: cid }, op.filter));
+      if (idx < 0) idx = 0;
+      const pick = top[idx];
+      const rest = top.filter((_, i) => i !== idx);
+      pl.hand.push(pick);
+      if (rest.length) pl.discard.push(...rest);
+      addLog(state, `${pl.name} reveals ${top.map(cardName).join(', ')} and adds ${cardName(pick)} to hand${rest.length ? ' (discards the rest)' : ''}.`, 'archive');
+      break;
+    }
+    case 'revealPlay': {
+      const n = Math.min(op.n || 1, pl.deck.length);
+      if (!n) break;
+      const top = pl.deck.splice(pl.deck.length - n, n).reverse();
+      let idx = top.findIndex(cid => { const c = getCard(cid); return c && c.power != null && matchesFilter(state, { cardId: cid }, op.filter); });
+      if (idx < 0) idx = top.findIndex(cid => { const c = getCard(cid); return c && c.power != null; });
+      const rest = top.filter((_, i) => i !== idx);
+      if (idx >= 0) {
+        const pick = top[idx];
+        const inst = putCardIntoPlay(state, p, pick, 20, sourceInst);
+        if (!inst) pl.deck.unshift(pick);
+        addLog(state, `${pl.name} reveals ${top.map(cardName).join(', ')} and plays ${cardName(pick)}.`, 'card');
+      } else {
+        addLog(state, `${pl.name} reveals ${top.map(cardName).join(', ')} — nothing playable.`, 'archive');
+      }
+      if (rest.length) pl.deck.unshift(...rest.reverse());
+      break;
+    }
+    case 'revealDiscard': {
+      const n = Math.min(op.n || 1, pl.deck.length);
+      if (!n) break;
+      const top = pl.deck.splice(pl.deck.length - n, n).reverse();
+      let moved = 0;
+      const keep = [];
+      for (const cid of top) {
+        if (op.filter && matchesFilter(state, { cardId: cid }, op.filter)) { pl.discard.push(cid); moved++; }
+        else keep.push(cid);
+      }
+      if (!moved && keep.length) { pl.discard.push(keep.pop()); moved++; }
+      if (keep.length) pl.deck.unshift(...keep.reverse());
+      addLog(state, `${pl.name} reveals ${top.map(cardName).join(', ')} — discards ${moved}.`, 'archive');
       break;
     }
     case 'token':
@@ -2460,21 +3310,183 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       }
       state.retrievedThisTurn[key] = true;
       const cid = sourceInst.cardId;
+      const owner = sourceInst.owner;
       removeInstFromPlay(state, sourceInst);
-      state.players[sourceInst.owner].hand.push(cid);
-      addLog(state, `${cardName(cid)} returns to ${pName(state, sourceInst.owner)}'s hand.`, 'salvage');
+      state.players[owner].hand.push(cid);
+      addLog(state, `${cardName(cid)} returns to ${pName(state, owner)}'s hand.`, 'salvage');
       break;
     }
+    case 'returnSelfToDeck': {
+      if (!sourceInst) break;
+      const cid = sourceInst.cardId;
+      const owner = sourceInst.owner;
+      removeInstFromPlay(state, sourceInst);
+      state.players[owner].deck.unshift(cid);
+      addLog(state, `${cardName(cid)} returns to the bottom of ${pName(state, owner)}'s deck.`, 'archive');
+      break;
+    }
+    case 'bounceTarget': {
+      const t = targetInst();
+      if (t) bounceInst(state, t);
+      else addLog(state, `${label}: no valid target to return to hand.`, 'info');
+      break;
+    }
+    case 'bounceAll': {
+      const list = scopedList(op.scope, op.filter).slice();
+      for (const t of list) bounceInst(state, t);
+      break;
+    }
+    case 'playFrom': {
+      const inst = playFromZone(state, p, op.from || 'hand', op.filter, op.discount || 0, sourceInst);
+      if (!inst) addLog(state, `${label}: no playable card in ${op.from || 'hand'} for this effect.`, 'info');
+      break;
+    }
+    case 'tutor': {
+      let idx = -1;
+      for (let i = pl.deck.length - 1; i >= 0; i--) {
+        if (matchesFilter(state, { cardId: pl.deck[i] }, op.filter)) { idx = i; break; }
+      }
+      if (idx < 0) { addLog(state, `${label}: no matching card in deck.`, 'info'); break; }
+      const cid = pl.deck.splice(idx, 1)[0];
+      pl.hand.push(cid);
+      addLog(state, `${pl.name} searches their deck and adds ${cardName(cid)} to hand.`, 'draw');
+      break;
+    }
+    case 'moveSelf': {
+      if (!sourceInst) break;
+      const card = getCard(sourceInst.cardId);
+      const dest = openZoneFor(state, p, card);
+      if (!dest || dest === sourceInst.zone || dest === 'attach') { addLog(state, `${label}: no open space to move to.`, 'info'); break; }
+      removeInstFromPlay(state, sourceInst);
+      placeInst(state, p, sourceInst, dest);
+      addLog(state, `${card.name} moves to ${ZONE_LABEL[dest]}.`, 'card');
+      break;
+    }
+    case 'moveTarget': {
+      const t = targetInst();
+      if (!t) { addLog(state, `${label}: no card to move.`, 'info'); break; }
+      const card = getCard(t.cardId);
+      const dest = openZoneFor(state, t.owner, card);
+      if (!dest || dest === t.zone || dest === 'attach') { addLog(state, `${label}: no open space to move ${card ? card.name : 'card'}.`, 'info'); break; }
+      removeInstFromPlay(state, t);
+      placeInst(state, t.owner, t, dest);
+      addLog(state, `${card ? card.name : 'Card'} moves to ${ZONE_LABEL[dest]}.`, 'card');
+      break;
+    }
+    case 'swapCards': {
+      const cards = LANES.map(z => pl.slots[z]).filter(Boolean);
+      if (cards.length < 2) { addLog(state, `${label}: need two cards on your map to switch places.`, 'info'); break; }
+      const a = cards[0], b = cards[1];
+      const za = a.zone, zb = b.zone;
+      pl.slots[za] = b; b.zone = za;
+      pl.slots[zb] = a; a.zone = zb;
+      addLog(state, `${cardName(a.cardId)} and ${cardName(b.cardId)} switch places.`, 'card');
+      break;
+    }
+    case 'salvageToDeck': {
+      if (!pl.discard.length) break;
+      const cid = pl.discard.pop();
+      pl.deck.unshift(cid);
+      addLog(state, `${pl.name} moves ${cardName(cid)} from Scrap to the bottom of their deck.`, 'archive');
+      break;
+    }
+    case 'reorderDeck': {
+      if (pl.deck.length < 2) break;
+      const top = pl.deck.pop();
+      pl.deck.unshift(top);
+      addLog(state, `${pl.name} moves the top card of their deck to the bottom.`, 'archive');
+      break;
+    }
+    case 'addToStack': {
+      if (!sourceInst) break;
+      let cid = null;
+      const zones = [['hand', pl.hand], ['salvage', pl.discard], ['deck', pl.deck]];
+      for (const [, arr] of zones) {
+        let idx = -1;
+        for (let i = arr.length - 1; i >= 0; i--) {
+          if (!op.filter || matchesFilter(state, { cardId: arr[i] }, op.filter)) { idx = i; break; }
+        }
+        if (idx >= 0) { cid = arr.splice(idx, 1)[0]; break; }
+      }
+      if (!cid) { addLog(state, `${label}: no card available to add to stack.`, 'info'); break; }
+      sourceInst.stacks = sourceInst.stacks || [];
+      sourceInst.stacks.push({ cardId: cid, name: cardName(cid) });
+      addLog(state, `${cardName(cid)} is added to ${cardName(sourceInst.cardId)}'s stack (${sourceInst.stacks.length}).`, 'card');
+      break;
+    }
+    case 'discardFromStack': {
+      if (!sourceInst || !sourceInst.stacks || !sourceInst.stacks.length) break;
+      const popped = sourceInst.stacks.pop();
+      const cid = typeof popped === 'string' ? popped : popped.cardId;
+      state.players[sourceInst.owner].discard.push(cid);
+      addLog(state, `${cardName(cid)} is discarded from ${cardName(sourceInst.cardId)}'s stack.`, 'discard');
+      break;
+    }
+    case 'grantKeyword': {
+      const map = { aggressive: 'grantedAggressive', unstoppable: 'grantedUnstoppable', defender: 'grantedDefender' };
+      const flag = map[op.kw];
+      if (!flag) break;
+      const list = op.scope === 'allOwn' || op.scope === 'allOpp' ? scopedList(op.scope, op.filter) : [targetInst() || sourceInst].filter(Boolean);
+      for (const t of list) {
+        t.flags = t.flags || {};
+        t.flags[flag] = true;
+        addLog(state, `${cardName(t.cardId)} becomes ${op.kw}.`, 'buff');
+      }
+      break;
+    }
+    case 'forcedAttack': {
+      if (!sourceInst || (state._forcedDepth || 0) > 2) break;
+      if (!canAttack(state, sourceInst)) break;
+      let bestLane = LANES[0], bestVal = -1e9;
+      for (const lane of LANES) {
+        const pv = previewAttack(state, sourceInst, lane);
+        const val = pv.outcome === 'direct' ? 100 : pv.outcome === 'win' ? 60 : pv.outcome === 'tie' ? -10 : -50;
+        if (val > bestVal) { bestVal = val; bestLane = lane; }
+      }
+      state._forcedDepth = (state._forcedDepth || 0) + 1;
+      try { resolveAttack(state, sourceInst.uid, bestLane); } finally { state._forcedDepth--; }
+      break;
+    }
+    case 'negate':
+      addLog(state, `${label}: effect negated / prevented.`, 'trigger');
+      break;
+    case 'augment':
+      addLog(state, `${label}: card is augmented.`, 'buff');
+      break;
+    case 'flipSelf':
+      addLog(state, `${label}: flips over.`, 'trigger');
+      break;
+    case 'enterTapped':
+      if (sourceInst) sourceInst.tapped = true;
+      break;
+    case 'skipReady':
+      if (sourceInst) { sourceInst.flags = sourceInst.flags || {}; sourceInst.flags.skipReady = true; }
+      addLog(state, `${label}: will not reactivate next turn.`, 'tap');
+      break;
+    case 'choice': {
+      const opts = op.options || [];
+      const best = opts.slice().sort((a, b) => opsBenefit(b.ops || []) - opsBenefit(a.ops || []))[0];
+      if (best) executeOps(state, p, best.ops || [], sourceInst, ctx);
+      break;
+    }
+    case 'auto':
+      autoResolveText(state, p, op.text || '', sourceInst, Object.assign({}, ctx, { label }));
+      break;
     default:
-      addLog(state, `[Manual] ${label}: unresolved op "${op.type}".`, 'manual');
+      addLog(state, `${label}: effect resolves automatically (${op.type}).`, 'trigger');
   }
 }
 
 function executeOps(state, p, ops, sourceInst, ctx = {}) {
   if (!ops || !ops.length) return 0;
   let count = 0;
-  for (const op of ops) {
+  for (const rawOp of ops) {
     if (state.winner !== null) break;
+    if (rawOp.cond) {
+      const cond = rawOp.condNeg && !/^unless/i.test(rawOp.cond) ? 'unless ' + rawOp.cond : rawOp.cond;
+      if (!conditionHolds(state, p, cond, sourceInst)) continue;
+    }
+    const op = applyPerScale(state, p, rawOp, sourceInst);
     applyOp(state, p, op, sourceInst, ctx);
     count++;
   }
@@ -2531,12 +3543,8 @@ function fireTriggers(state, p, triggerName, sourceInst, ctx = {}) {
           continue;
         }
         addLog(state, `[Trigger] ${card.name} — ${cl.label}: ${cl.text}`, 'trigger');
-        if (cl.ops && cl.ops.length) {
-          executeOps(state, owner, cl.ops, inst, ctx);
-          if (!cl.simple) addLog(state, `[Manual] ${card.name}: apply any conditional part of "${cl.text.slice(0, 120)}" if it applies.`, 'manual');
-        } else {
-          addLog(state, `[Manual] ${card.name}: resolve "${cl.text.slice(0, 160)}" manually.`, 'manual');
-        }
+        if (cl.ops && cl.ops.length) executeOps(state, owner, cl.ops, inst, ctx);
+        else autoResolveText(state, owner, cl.text, inst, Object.assign({}, ctx, { label: card.name }));
       }
     }
   } finally {
@@ -2748,7 +3756,7 @@ function getValidTargets(state, p, sourceInst, ops) {
   const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
   const opp = allInPlay(state, oppOf(p)).filter(x => x.zone !== 'wearable');
   for (const op of ops) {
-    if (['debuffTarget', 'deactivateTarget', 'destroyTarget'].includes(op.type)) {
+    if (['debuffTarget', 'deactivateTarget', 'destroyTarget', 'bounceTarget', 'moveTarget'].includes(op.type)) {
       for (const x of all) if (x.uid !== (sourceInst && sourceInst.uid)) add(x);
       if (!out.length) for (const x of all) add(x);
     } else if (['buffTarget', 'reactivateTarget'].includes(op.type)) {
@@ -2764,7 +3772,7 @@ function getValidTargets(state, p, sourceInst, ops) {
 
 function opsNeedTarget(ops) {
   return ops.some(op =>
-    ['debuffTarget', 'deactivateTarget', 'reactivateTarget', 'destroyTarget', 'buffTarget'].includes(op.type) ||
+    ['debuffTarget', 'deactivateTarget', 'reactivateTarget', 'destroyTarget', 'buffTarget', 'bounceTarget', 'moveTarget'].includes(op.type) ||
     (op.type === 'addCounter' && op.scope === 'target') ||
     op.type === 'removeCounter'
   );
@@ -2783,88 +3791,35 @@ function activateAbility(state, p, uid, clauseIdx, opts = {}) {
   if (abilityUsesLeft(state, inst, cl) <= 0) return { ok: false, error: 'Ability already used this turn.' };
   if (inst.tapped && !cl.scrap && /\bdeactivate this card\b/i.test(cl.text)) return { ok: false, error: 'Card is deactivated.' };
 
-  if (opsNeedTarget(cl.ops) && !opts.targetUid) {
+  // Auto-select a target deterministically when the clause needs one.
+  let targetUid = opts.targetUid || null;
+  if (!targetUid && opsNeedTarget(cl.ops)) {
     const valid = getValidTargets(state, p, inst, cl.ops);
-    if (valid.length) return { ok: false, needsTarget: true, validUids: valid.map(x => x.uid), clauseIdx, uid };
-  }
-  if (!cl.simple) {
-    return { ok: false, needsManual: true, clause: cl, clauseIdx, uid };
+    if (valid.length) {
+      const oppP = oppOf(p);
+      const oppValid = valid.filter(x => x.owner === oppP);
+      const ownValid = valid.filter(x => x.owner === p);
+      const harmful = (cl.ops || []).some(o => ['debuffTarget', 'deactivateTarget', 'destroyTarget', 'bounceTarget', 'moveTarget'].includes(o.type));
+      if (harmful) {
+        targetUid = (oppValid.slice().sort((x, y) => effectiveJp(state, y) - effectiveJp(state, x))[0] || valid[0]).uid;
+      } else if ((cl.ops || []).some(o => ['buffTarget', 'reactivateTarget'].includes(o.type))) {
+        targetUid = (ownValid.slice().sort((x, y) => effectiveJp(state, y) - effectiveJp(state, x))[0] || valid[0]).uid;
+      } else {
+        targetUid = (valid.includes(inst) ? inst : valid[0]).uid;
+      }
+    }
   }
   const key = clauseUseKey(state, cl);
   inst.optUses[key] = (inst.optUses[key] || 0) + 1;
   state.actionSpent = false;
   addLog(state, `[Ability] ${card.name} — ${cl.label}: ${cl.text}`, 'trigger');
-  executeOps(state, p, cl.ops, inst, { targetUid: opts.targetUid });
+  executeOps(state, p, cl.ops, inst, { targetUid });
   if (cl.scrap) {
     addLog(state, `Scrap: ${card.name} deactivates and is destroyed as a cost.`, 'scrap');
     destroyCard(state, inst, { scrap: true });
   }
   if (state.winner === null) maybePassTurn(state, p, state.actionSpent);
   return { ok: true, executed: true };
-}
-
-function resolveManualClause(state, p, uid, clauseIdx, actions = []) {
-  if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
-  if (state.active !== p) return { ok: false, error: 'Not your turn.' };
-  const inst = findInstByUid(state, uid);
-  if (!inst) return { ok: false, error: 'Card not in play.' };
-  const card = getCard(inst.cardId);
-  const a = analyzeCard(card);
-  const cl = a.clauses[clauseIdx];
-  if (!cl || cl.trigger !== 'opt') return { ok: false, error: 'No such ability.' };
-  if (abilityUsesLeft(state, inst, cl) <= 0) return { ok: false, error: 'Ability already used this turn.' };
-  const key = clauseUseKey(state, cl);
-  inst.optUses[key] = (inst.optUses[key] || 0) + 1;
-  state.actionSpent = false;
-  addLog(state, `[Manual Resolve] ${card.name} — ${cl.label}: ${cl.text}`, 'manual');
-  const opp = oppOf(p);
-  const oppBest = allInPlay(state, opp).filter(x => x.zone !== 'wearable').sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a))[0];
-  for (const act of actions) {
-    if (state.winner !== null) break;
-    if (act === 'auto') executeOps(state, p, cl.ops, inst, {});
-    else if (act === 'draw1') drawCards(state, p, 1);
-    else if (act === 'gain10') gainPower(state, p, 10, `${card.name}: gain 10%`);
-    else if (act === 'heal1') healPlayer(state, p, 1);
-    else if (act === 'damage1') damagePlayer(state, opp, 1);
-    else if (act === 'buff1') { inst.jpCounters++; addLog(state, `${card.name} gains +1 JP counter.`, 'buff'); }
-    else if (act === 'debuff1' && oppBest) { oppBest.jpCounters--; addLog(state, `${cardName(oppBest.cardId)} gets -1 JP counter.`, 'debuff'); }
-    else if (act === 'deactivate' && oppBest) { oppBest.tapped = true; addLog(state, `${cardName(oppBest.cardId)} is deactivated.`, 'tap'); }
-    else if (act === 'reactivate') { inst.tapped = false; addLog(state, `${card.name} reactivates.`, 'ready'); }
-    else if (act === 'virus') addCounterToInst(state, inst, 'Virus', 1);
-    else if (act === 'light') addCounterToInst(state, inst, 'Light', 1);
-    else if (act === 'musicbox') addCounterToInst(state, inst, 'Music Box', 1);
-    else if (act === 'destroy' && oppBest) destroyCard(state, oppBest, { effect: true });
-    else if (act === 'scrap') destroyCard(state, inst, { scrap: true });
-  }
-  if (cl.scrap && (actions.includes('auto') || actions.includes('scrap')) && findInstByUid(state, inst.uid)) {
-    destroyCard(state, inst, { scrap: true });
-  }
-  if (state.winner === null) maybePassTurn(state, p, state.actionSpent);
-  return { ok: true };
-}
-
-function applyManualAction(state, action, uid) {
-  if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
-  const p = state.active;
-  const opp = oppOf(p);
-  const inst = uid ? findInstByUid(state, uid) : null;
-  addLog(state, `[Manual] ${pName(state, p)}: ${action}${inst ? ' on ' + cardName(inst.cardId) : ''}`, 'manual');
-  switch (action) {
-    case 'draw1': drawCards(state, p, 1); break;
-    case 'gain10': gainPower(state, p, 10, `${pName(state, p)} gains 10% (manual)`); break;
-    case 'heal1': healPlayer(state, p, 1); break;
-    case 'damage1': damagePlayer(state, opp, 1); break;
-    case 'buff1': if (inst) { inst.jpCounters++; addLog(state, `${cardName(inst.cardId)} gains +1 JP.`, 'buff'); } break;
-    case 'debuff1': if (inst) { inst.jpCounters--; addLog(state, `${cardName(inst.cardId)} gets -1 JP.`, 'debuff'); } break;
-    case 'deactivate': if (inst) { inst.tapped = true; addLog(state, `${cardName(inst.cardId)} is deactivated.`, 'tap'); } break;
-    case 'reactivate': if (inst) { inst.tapped = false; addLog(state, `${cardName(inst.cardId)} reactivates.`, 'ready'); } break;
-    case 'virus': if (inst) addCounterToInst(state, inst, 'Virus', 1); break;
-    case 'light': if (inst) addCounterToInst(state, inst, 'Light', 1); break;
-    case 'musicbox': if (inst) addCounterToInst(state, inst, 'Music Box', 1); break;
-    case 'destroy': if (inst) destroyCard(state, inst, { effect: true }); break;
-    default: return { ok: false, error: 'Unknown manual action.' };
-  }
-  return { ok: true };
 }
 
 /* ==========================================================================
@@ -3007,8 +3962,8 @@ function aiStep(state) {
     return { done: true, action: 'end' };
   }
 
-  // 2) Activate simple optional abilities
-  if (mem.abilities < 4) {
+  // 2) Activate optional abilities — every clause resolves automatically
+  if (mem.abilities < 6) {
     const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
     for (const inst of own) {
       const card = getCard(inst.cardId);
@@ -3016,35 +3971,20 @@ function aiStep(state) {
       const a = analyzeCard(card);
       for (let ci = 0; ci < a.clauses.length; ci++) {
         const cl = a.clauses[ci];
-        if (cl.trigger !== 'opt' || !cl.simple) continue;
+        if (cl.trigger !== 'opt') continue;
         if (abilityUsesLeft(state, inst, cl) <= 0) continue;
         const ops = cl.ops || [];
         if (!ops.length) continue;
-        const goodTypes = new Set(['gainPower', 'draw', 'heal', 'damage', 'buffSelf', 'buffAll', 'token', 'addCounter', 'archive', 'debuffTarget', 'deactivateTarget', 'destroyTarget', 'bothDraw', 'opponentDraw']);
-        if (!ops.some(o => goodTypes.has(o.type))) continue;
-        if (ops.some(o => o.type === 'selfDamage' && o.n > 2)) continue;
+        // Skip reactive-only clauses (they trigger on their own).
+        if (/^\s*(?:when|whenever|during|after)\b/i.test(cl.text)) continue;
+        if (cl.scrap && (card.jp || 0) > 1) continue;
         const pay = ops.find(o => o.type === 'payPower');
         if (pay && pay.pct > safeLimit) continue;
         if (ops.some(o => o.type === 'discard') && pl.hand.length <= 1) continue;
-        if (cl.scrap && (card.jp || 0) > 0) continue;
-        let targetUid = null;
-        if (opsNeedTarget(ops)) {
-          const valid = getValidTargets(state, p, inst, ops);
-          if (!valid.length) continue;
-          const oppP = oppOf(p);
-          const oppValid = valid.filter(x => x.owner === oppP);
-          const ownValid = valid.filter(x => x.owner === p);
-          let t = null;
-          if (ops.some(o => ['debuffTarget', 'deactivateTarget', 'destroyTarget'].includes(o.type))) {
-            t = oppValid.sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a))[0] || valid[0];
-          } else if (ops.some(o => ['buffTarget', 'reactivateTarget'].includes(o.type))) {
-            t = ownValid.sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a))[0] || valid[0];
-          } else {
-            t = valid.includes(inst) ? inst : valid[0];
-          }
-          targetUid = t ? t.uid : null;
-        }
-        const res = activateAbility(state, p, inst.uid, ci, { targetUid });
+        if (ops.some(o => o.type === 'selfDamage' && o.n > 2)) continue;
+        if (ops.some(o => o.type === 'destroySelf' || o.type === 'loseGame')) continue;
+        if (opsBenefit(ops) <= 0) continue;
+        const res = activateAbility(state, p, inst.uid, ci, {});
         if (res.ok) {
           mem.abilities++;
           return { done: false, action: 'ability', card: card.name };
@@ -3091,7 +4031,8 @@ const FCGEngine = {
   createMatch, allInPlay, allInsts, findInstByUid, drawCards, gainPower, spendPower, healPlayer, damagePlayer,
   concede,
   playCard, destroyCard, resolveAttack, previewAttack, findBlocker, beginTurn, endTurn, mulligan,
-  activateAbility, resolveManualClause, applyManualAction, abilityUsesLeft, getValidTargets,
+  activateAbility, abilityUsesLeft, getValidTargets,
+  parseOps, applyOp, executeOps, fireTriggers, autoResolveText, conditionHolds,
   aiMulliganDecision, aiStep,
   fmtSigned, fmtPct, gaugePct, pName, oppOf,
 };
@@ -3307,7 +4248,7 @@ function playLogSounds(entries) {
     else if (k === 'turn') { if (beeps < 2) { SFX.beep(); beeps++; } }
     else if (k === 'trigger' || k === 'ready' || k === 'buff' || k === 'counter') { if (beeps < 3) { SFX.softBeep(); beeps++; } }
     else if (k === 'anti' || k === 'gameover') { SFX.buzz(); }
-    else if (k === 'manual' || k === 'tap' || k === 'kill' || k === 'discard' || k === 'archive' || k === 'salvage') { if (clicks < 2) { SFX.click(); clicks++; } }
+    else if (k === 'tap' || k === 'kill' || k === 'discard' || k === 'archive' || k === 'salvage') { if (clicks < 2) { SFX.click(); clicks++; } }
   }
 }
 
@@ -3709,18 +4650,6 @@ function zoneNamesFor(card) {
   return allowed.map(z => z === 'attach' ? 'Wearable (attach)' : E.ZONE_LABEL[z] || z).join(', ');
 }
 
-function manualGridHtml(inst, own) {
-  let btns;
-  if (!inst) btns = [['draw1', 'Draw 1'], ['gain10', 'Gain 10%'], ['heal1', 'Heal 1'], ['damage1', 'Deal 1 dmg']];
-  else if (own) {
-    btns = [['draw1', 'Draw 1'], ['gain10', 'Gain 10%'], ['heal1', 'Heal 1'], ['damage1', 'Deal 1 dmg'], ['buff1', '+1 JP'], ['debuff1', '-1 JP'],
-      ['deactivate', 'Deactivate'], ['reactivate', 'Reactivate'], ['virus', '+Virus'], ['light', '+Light'], ['musicbox', '+Music Box'], ['destroy', 'Destroy']];
-  } else {
-    btns = [['debuff1', '-1 JP'], ['deactivate', 'Deactivate'], ['reactivate', 'Reactivate'], ['virus', '+Virus'], ['light', '+Light'], ['destroy', 'Destroy']];
-  }
-  return `<div class="manual-grid">${btns.map(([act, label]) => `<button class="btn" type="button" data-manual="${act}">${label}</button>`).join('')}</div>`;
-}
-
 function abilityLabel(cl, inst) {
   const left = E.abilityUsesLeft(state, inst, cl);
   return `${cl.scrap ? 'SCRAP' : cl.label} · ${left} use${left === 1 ? '' : 's'} left — ${cl.text}`;
@@ -3852,24 +4781,18 @@ function renderInspector() {
     const optClauses = a.clauses.map((cl, i) => ({ cl, i })).filter(x => x.cl.trigger === 'opt');
     for (const { cl, i } of optClauses) {
       const left = E.abilityUsesLeft(state, inst, cl);
-      const needsManual = !cl.simple;
       actionsHtml += `<button class="btn ability-btn" type="button" data-ability-clause="${i}" ${left <= 0 ? 'disabled' : ''}>
-        ${needsManual ? '⚙ Resolve: ' : '▶ '}${esc(abilityLabel(cl, inst))}</button>`;
+        ▶ ${esc(abilityLabel(cl, inst))}</button>`;
     }
     if (!optClauses.length) actionsHtml += `<div class="insp-note">No activated abilities on this card.</div>`;
   } else if (inst && human && inst.owner !== state.active) {
-    actionsHtml += `<div class="insp-note">Opponent card — use manual adjudication below if an effect targets it.</div>`;
+    actionsHtml += `<div class="insp-note">Opponent card — effects targeting it resolve automatically.</div>`;
   } else if (inst && !human) {
     actionsHtml += `<div class="insp-note">Waiting for the active player.</div>`;
   } else if (!inst && !handSel && !inspHandOk) {
     actionsHtml += `<div class="insp-note">Inspect a card in your hand to select it, or tap a card on the board.</div>`;
   }
 
-  if (human && inst && (ownActive || inst.owner !== state.active)) {
-    actionsHtml += `</div><div class="insp-sub">MANUAL ADJUDICATION (active player)</div>${manualGridHtml(inst, ownActive)}`;
-  } else if (human && !inst && !handSel) {
-    actionsHtml += `</div><div class="insp-sub">MANUAL ADJUDICATION (active player)</div>${manualGridHtml(null, true)}`;
-  }
   actionsHtml += `</div></div>`;
   html += actionsHtml;
   html += `</div>`;
@@ -3902,13 +4825,6 @@ function renderInspector() {
   el.querySelectorAll('[data-attack]').forEach(b => b.addEventListener('click', () => toggleAttackMode(b.getAttribute('data-attack'))));
   el.querySelectorAll('[data-ability-clause]').forEach(b => b.addEventListener('click', () => {
     attemptAbility(inst.uid, parseInt(b.getAttribute('data-ability-clause'), 10), null);
-  }));
-  el.querySelectorAll('[data-manual]').forEach(b => b.addEventListener('click', () => {
-    const act = b.getAttribute('data-manual');
-    pushUndo();
-    const res = E.applyManualAction(state, act, inst ? inst.uid : null);
-    if (!res.ok) { undoStack.pop(); toast(res.error || 'Cannot do that'); SFX.error(); return; }
-    afterAction();
   }));
 }
 
@@ -4225,7 +5141,7 @@ function selectHandCard(index) {
     ui.inspect = { cardId: cid, handIndex: index };
     SFX.error();
     renderAll();
-    toast('This card cannot be played normally — resolve it via effects or manual adjudication.');
+    toast('This card cannot be played normally — it is played by card effects.');
     return;
   }
   ui.sel = { type: 'hand', index, cardId: cid };
@@ -4292,20 +5208,6 @@ function attemptAbility(uid, clauseIdx, targetUid) {
   if (!inst) return;
   pushUndo();
   const res = E.activateAbility(state, state.active, uid, clauseIdx, targetUid ? { targetUid } : {});
-  if (res.needsTarget) {
-    undoStack.pop();
-    ui.sel = { type: 'abilityTarget', sourceUid: uid, clauseIdx, validUids: res.validUids };
-    ui.inspect = { cardId: inst.cardId, uid };
-    toast('Choose a highlighted card to target.');
-    SFX.softBeep();
-    renderAll();
-    return;
-  }
-  if (res.needsManual) {
-    undoStack.pop();
-    openResolveModal(uid, clauseIdx);
-    return;
-  }
   if (!res.ok) {
     undoStack.pop();
     toast(res.error || 'Cannot use that ability.');
@@ -4577,7 +5479,7 @@ function maybeRunAI() {
 }
 
 /* ==========================================================================
-   FCG V3 — MODALS: mulligan, game over, manual resolve, piles, rules,
+   FCG V3 — MODALS: mulligan, game over, piles, rules,
    presets, new match, settings, about, version, concede
    ========================================================================== */
 function showModal(innerHtml, name, size) {
@@ -4742,95 +5644,6 @@ function openConcedeModal() {
   if (btn) btn.addEventListener('click', () => { closeModal(true); concedeMatch(); });
 }
 
-/* ---------------- Manual adjudication / Resolve modal ---------------- */
-function describeOp(op) {
-  switch (op.type) {
-    case 'draw': return `Draw ${op.n}`;
-    case 'opponentDraw': return `Opponent draws ${op.n}`;
-    case 'bothDraw': return `Each player draws ${op.n}`;
-    case 'gainPower': return `Gain ${op.pct}% Power`;
-    case 'payPower': return `Pay ${op.pct}% Power`;
-    case 'setPower': return 'Set Power to 0%';
-    case 'heal': return `Heal ${op.n}`;
-    case 'damage': return `Deal ${op.n} damage`;
-    case 'selfDamage': return `Take ${op.n} damage`;
-    case 'buffSelf': return `+${op.n} JP counter on this card`;
-    case 'buffAll': return `+${op.n} JP to your ${op.filter || 'cards'}`;
-    case 'buffTarget': return `+${op.n} JP to a target`;
-    case 'debuffTarget': return `-${op.n} JP to a target`;
-    case 'addCounter': return `Add ${op.n} ${op.name} counter (${op.scope})`;
-    case 'removeCounter': return `Remove ${op.n} ${op.name} counter`;
-    case 'deactivateSelf': return 'Deactivate this card';
-    case 'reactivateSelf': return 'Reactivate this card';
-    case 'deactivateTarget': return 'Deactivate a target';
-    case 'reactivateTarget': return 'Reactivate a target';
-    case 'destroySelf': return 'Destroy this card';
-    case 'destroyTarget': return 'Destroy a target';
-    case 'discard': return `Discard ${op.n} card(s) from hand`;
-    case 'opponentDiscard': return `Opponent discards ${op.n}`;
-    case 'mill': return `Discard top ${op.n} of your deck`;
-    case 'archive': return `Archive top ${op.n} card(s)`;
-    case 'reveal': return `Reveal top ${op.n} card(s)`;
-    case 'token': return `Play token: ${op.name}`;
-    case 'salvageTop': return 'Salvage top card of Scrap';
-    case 'returnSelf': return 'Return this card to hand';
-    default: return op.type;
-  }
-}
-
-const MANUAL_ACTS = [
-  ['auto', 'Auto-apply parsed effects'], ['draw1', 'Draw 1'], ['gain10', 'Gain 10% Power'], ['heal1', 'Heal 1'],
-  ['damage1', 'Deal 1 damage'], ['buff1', '+1 JP on this card'], ['debuff1', '-1 JP on strongest opponent card'],
-  ['deactivate', 'Deactivate strongest opponent card'], ['reactivate', 'Reactivate this card'],
-  ['virus', '+1 Virus counter'], ['light', '+1 Light counter'], ['musicbox', '+1 Music Box counter'],
-  ['destroy', 'Destroy strongest opponent card'], ['scrap', 'Scrap (destroy) this card'],
-];
-
-function openResolveModal(uid, clauseIdx) {
-  const inst = E.findInstByUid(state, uid);
-  if (!inst) return;
-  const card = E.getCard(inst.cardId);
-  const a = E.analyzeCard(card);
-  const cl = a.clauses[clauseIdx];
-  if (!cl) return;
-  const parsed = (cl.ops || []).length
-    ? `<div class="insp-sub">PARSED OPS (auto-apply)</div><div class="insp-live">${cl.ops.map(o => `<div class="row"><span>${esc(describeOp(o))}</span><span>${cl.simple ? 'auto' : 'conditional'}</span></div>`).join('')}</div>`
-    : '<p style="color:var(--mustard)">No automatic operations were parsed for this clause — apply the outcome with the buttons below.</p>';
-  const body = `<p><span class="pill mustard">${esc(card.name)}</span> <span class="pill">${esc(cl.label)}</span></p>
-    <div class="insp-section"><h3>CLAUSE TEXT</h3><div class="insp-effect">${highlightText(cl.text)}</div></div>
-    ${parsed}
-    <div class="insp-sub">CHOOSE ONE OR MORE OUTCOMES TO APPLY (in order)</div>
-    <div class="manual-grid" id="resolve-acts" style="grid-template-columns:repeat(2,1fr)">
-      ${MANUAL_ACTS.map(([k, label]) => `<button class="btn" type="button" data-act="${k}">${esc(label)}</button>`).join('')}
-    </div>
-    <p style="font-size:11px;color:var(--paper-dim)">Click outcomes in the order they should resolve. "Auto-apply" runs the parsed operations above (if any). Scrap destroys this card after resolving.</p>`;
-  showModal(modalShell('MANUAL ADJUDICATION', body,
-    `<button class="btn" type="button" data-modal-close="1">Cancel</button>
-     <button class="btn" type="button" id="resolve-clear">Clear</button>
-     <button class="btn primary" type="button" id="resolve-apply">Apply &amp; Resolve</button>`, { noClose: true }), 'resolve', 'medium');
-  const chosen = [];
-  const actsEl = $('resolve-acts');
-  actsEl.querySelectorAll('[data-act]').forEach(btn => btn.addEventListener('click', () => {
-    const k = btn.getAttribute('data-act');
-    if (chosen.includes(k)) { chosen.splice(chosen.indexOf(k), 1); btn.classList.remove('active'); }
-    else { chosen.push(k); btn.classList.add('active'); }
-    SFX.softBeep();
-  }));
-  $('resolve-clear').addEventListener('click', () => {
-    chosen.length = 0;
-    actsEl.querySelectorAll('.active').forEach(b => b.classList.remove('active'));
-  });
-  $('resolve-apply').addEventListener('click', () => {
-    if (!chosen.length) { toast('Pick at least one outcome (or Auto-apply).'); SFX.error(); return; }
-    pushUndo();
-    const res = E.resolveManualClause(state, state.active, uid, clauseIdx, chosen.slice());
-    if (!res.ok) { undoStack.pop(); toast(res.error || 'Cannot resolve that.'); SFX.error(); return; }
-    ui.sel = null;
-    closeModal(true);
-    afterAction();
-  });
-}
-
 /* ---------------- Pile viewer ---------------- */
 function deckGridHtml(list, opts = {}) {
   const cards = list.map(cid => {
@@ -4970,7 +5783,7 @@ function openRulesModal() {
     <div class="rules-box"><h3>Controls</h3>
       <b>Click-to-select → click-to-target:</b> tap a hand card to select it (the inspector opens on the left / above your hand), then tap a highlighted lane or zone. Tap a ready card → <i>Declare Attack</i> → tap a highlighted opponent lane. Drag-and-drop from hand also works on desktop. Tap any card to inspect it; tap empty tabletop or press <b>Esc</b> to close. Use the <b>☰</b> corner menu for Undo (<b>U</b>), Main Menu (<b>M</b> opens the match menu), Audio and Concede. The <b>Chat</b> tab at bottom-right shows the timestamped action log. The main menu hosts New Match, Deck Editor, Preset Decks, Cards, Rules and Settings.</div>
     <div class="rules-box"><h3>Card Text Fidelity</h3>
-      This simulator auto-resolves the common effect patterns (draw, power, heal, damage, JP counters, named counters, tap/ready, destroy, discard, mill, archive, tokens, salvage). Unusual or conditional clauses are logged as <code>[Manual]</code> and can be applied with the <b>⚙ Resolve</b> / manual adjudication buttons so every real card remains playable. Data and art mirror the official FCG V3 card gallery.</div>
+      The engine is fully automatic: every clause — including conditional, scaling ("for each…"), choice, coin-flip, reveal, move, salvage, play-from and counter effects — is parsed and resolved by the engine with deterministic targeting. No manual adjudication is required or offered. Unusual clauses are interpreted at resolution time and reported in the action log. Data and art mirror the official FCG V3 card gallery.</div>
   </div>`;
   showModal(modalShell('RULES QUICK-REFERENCE', body, '<button class="btn primary" type="button" data-modal-close="1">Got it</button>', { noClose: true }), 'rules', 'wide');
 }

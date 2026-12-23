@@ -1,5 +1,5 @@
 /* ==========================================================================
-   FCG V3 — MODALS: mulligan, game over, manual resolve, piles, rules,
+   FCG V3 — MODALS: mulligan, game over, piles, rules,
    presets, new match, settings, about, version, concede
    ========================================================================== */
 function showModal(innerHtml, name, size) {
@@ -164,95 +164,6 @@ function openConcedeModal() {
   if (btn) btn.addEventListener('click', () => { closeModal(true); concedeMatch(); });
 }
 
-/* ---------------- Manual adjudication / Resolve modal ---------------- */
-function describeOp(op) {
-  switch (op.type) {
-    case 'draw': return `Draw ${op.n}`;
-    case 'opponentDraw': return `Opponent draws ${op.n}`;
-    case 'bothDraw': return `Each player draws ${op.n}`;
-    case 'gainPower': return `Gain ${op.pct}% Power`;
-    case 'payPower': return `Pay ${op.pct}% Power`;
-    case 'setPower': return 'Set Power to 0%';
-    case 'heal': return `Heal ${op.n}`;
-    case 'damage': return `Deal ${op.n} damage`;
-    case 'selfDamage': return `Take ${op.n} damage`;
-    case 'buffSelf': return `+${op.n} JP counter on this card`;
-    case 'buffAll': return `+${op.n} JP to your ${op.filter || 'cards'}`;
-    case 'buffTarget': return `+${op.n} JP to a target`;
-    case 'debuffTarget': return `-${op.n} JP to a target`;
-    case 'addCounter': return `Add ${op.n} ${op.name} counter (${op.scope})`;
-    case 'removeCounter': return `Remove ${op.n} ${op.name} counter`;
-    case 'deactivateSelf': return 'Deactivate this card';
-    case 'reactivateSelf': return 'Reactivate this card';
-    case 'deactivateTarget': return 'Deactivate a target';
-    case 'reactivateTarget': return 'Reactivate a target';
-    case 'destroySelf': return 'Destroy this card';
-    case 'destroyTarget': return 'Destroy a target';
-    case 'discard': return `Discard ${op.n} card(s) from hand`;
-    case 'opponentDiscard': return `Opponent discards ${op.n}`;
-    case 'mill': return `Discard top ${op.n} of your deck`;
-    case 'archive': return `Archive top ${op.n} card(s)`;
-    case 'reveal': return `Reveal top ${op.n} card(s)`;
-    case 'token': return `Play token: ${op.name}`;
-    case 'salvageTop': return 'Salvage top card of Scrap';
-    case 'returnSelf': return 'Return this card to hand';
-    default: return op.type;
-  }
-}
-
-const MANUAL_ACTS = [
-  ['auto', 'Auto-apply parsed effects'], ['draw1', 'Draw 1'], ['gain10', 'Gain 10% Power'], ['heal1', 'Heal 1'],
-  ['damage1', 'Deal 1 damage'], ['buff1', '+1 JP on this card'], ['debuff1', '-1 JP on strongest opponent card'],
-  ['deactivate', 'Deactivate strongest opponent card'], ['reactivate', 'Reactivate this card'],
-  ['virus', '+1 Virus counter'], ['light', '+1 Light counter'], ['musicbox', '+1 Music Box counter'],
-  ['destroy', 'Destroy strongest opponent card'], ['scrap', 'Scrap (destroy) this card'],
-];
-
-function openResolveModal(uid, clauseIdx) {
-  const inst = E.findInstByUid(state, uid);
-  if (!inst) return;
-  const card = E.getCard(inst.cardId);
-  const a = E.analyzeCard(card);
-  const cl = a.clauses[clauseIdx];
-  if (!cl) return;
-  const parsed = (cl.ops || []).length
-    ? `<div class="insp-sub">PARSED OPS (auto-apply)</div><div class="insp-live">${cl.ops.map(o => `<div class="row"><span>${esc(describeOp(o))}</span><span>${cl.simple ? 'auto' : 'conditional'}</span></div>`).join('')}</div>`
-    : '<p style="color:var(--mustard)">No automatic operations were parsed for this clause — apply the outcome with the buttons below.</p>';
-  const body = `<p><span class="pill mustard">${esc(card.name)}</span> <span class="pill">${esc(cl.label)}</span></p>
-    <div class="insp-section"><h3>CLAUSE TEXT</h3><div class="insp-effect">${highlightText(cl.text)}</div></div>
-    ${parsed}
-    <div class="insp-sub">CHOOSE ONE OR MORE OUTCOMES TO APPLY (in order)</div>
-    <div class="manual-grid" id="resolve-acts" style="grid-template-columns:repeat(2,1fr)">
-      ${MANUAL_ACTS.map(([k, label]) => `<button class="btn" type="button" data-act="${k}">${esc(label)}</button>`).join('')}
-    </div>
-    <p style="font-size:11px;color:var(--paper-dim)">Click outcomes in the order they should resolve. "Auto-apply" runs the parsed operations above (if any). Scrap destroys this card after resolving.</p>`;
-  showModal(modalShell('MANUAL ADJUDICATION', body,
-    `<button class="btn" type="button" data-modal-close="1">Cancel</button>
-     <button class="btn" type="button" id="resolve-clear">Clear</button>
-     <button class="btn primary" type="button" id="resolve-apply">Apply &amp; Resolve</button>`, { noClose: true }), 'resolve', 'medium');
-  const chosen = [];
-  const actsEl = $('resolve-acts');
-  actsEl.querySelectorAll('[data-act]').forEach(btn => btn.addEventListener('click', () => {
-    const k = btn.getAttribute('data-act');
-    if (chosen.includes(k)) { chosen.splice(chosen.indexOf(k), 1); btn.classList.remove('active'); }
-    else { chosen.push(k); btn.classList.add('active'); }
-    SFX.softBeep();
-  }));
-  $('resolve-clear').addEventListener('click', () => {
-    chosen.length = 0;
-    actsEl.querySelectorAll('.active').forEach(b => b.classList.remove('active'));
-  });
-  $('resolve-apply').addEventListener('click', () => {
-    if (!chosen.length) { toast('Pick at least one outcome (or Auto-apply).'); SFX.error(); return; }
-    pushUndo();
-    const res = E.resolveManualClause(state, state.active, uid, clauseIdx, chosen.slice());
-    if (!res.ok) { undoStack.pop(); toast(res.error || 'Cannot resolve that.'); SFX.error(); return; }
-    ui.sel = null;
-    closeModal(true);
-    afterAction();
-  });
-}
-
 /* ---------------- Pile viewer ---------------- */
 function deckGridHtml(list, opts = {}) {
   const cards = list.map(cid => {
@@ -392,7 +303,7 @@ function openRulesModal() {
     <div class="rules-box"><h3>Controls</h3>
       <b>Click-to-select → click-to-target:</b> tap a hand card to select it (the inspector opens on the left / above your hand), then tap a highlighted lane or zone. Tap a ready card → <i>Declare Attack</i> → tap a highlighted opponent lane. Drag-and-drop from hand also works on desktop. Tap any card to inspect it; tap empty tabletop or press <b>Esc</b> to close. Use the <b>☰</b> corner menu for Undo (<b>U</b>), Main Menu (<b>M</b> opens the match menu), Audio and Concede. The <b>Chat</b> tab at bottom-right shows the timestamped action log. The main menu hosts New Match, Deck Editor, Preset Decks, Cards, Rules and Settings.</div>
     <div class="rules-box"><h3>Card Text Fidelity</h3>
-      This simulator auto-resolves the common effect patterns (draw, power, heal, damage, JP counters, named counters, tap/ready, destroy, discard, mill, archive, tokens, salvage). Unusual or conditional clauses are logged as <code>[Manual]</code> and can be applied with the <b>⚙ Resolve</b> / manual adjudication buttons so every real card remains playable. Data and art mirror the official FCG V3 card gallery.</div>
+      The engine is fully automatic: every clause — including conditional, scaling ("for each…"), choice, coin-flip, reveal, move, salvage, play-from and counter effects — is parsed and resolved by the engine with deterministic targeting. No manual adjudication is required or offered. Unusual clauses are interpreted at resolution time and reported in the action log. Data and art mirror the official FCG V3 card gallery.</div>
   </div>`;
   showModal(modalShell('RULES QUICK-REFERENCE', body, '<button class="btn primary" type="button" data-modal-close="1">Got it</button>', { noClose: true }), 'rules', 'wide');
 }

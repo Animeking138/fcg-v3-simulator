@@ -204,7 +204,7 @@ function playLogSounds(entries) {
     else if (k === 'turn') { if (beeps < 2) { SFX.beep(); beeps++; } }
     else if (k === 'trigger' || k === 'ready' || k === 'buff' || k === 'counter') { if (beeps < 3) { SFX.softBeep(); beeps++; } }
     else if (k === 'anti' || k === 'gameover') { SFX.buzz(); }
-    else if (k === 'manual' || k === 'tap' || k === 'kill' || k === 'discard' || k === 'archive' || k === 'salvage') { if (clicks < 2) { SFX.click(); clicks++; } }
+    else if (k === 'tap' || k === 'kill' || k === 'discard' || k === 'archive' || k === 'salvage') { if (clicks < 2) { SFX.click(); clicks++; } }
   }
 }
 

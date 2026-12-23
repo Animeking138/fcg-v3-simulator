@@ -350,18 +350,6 @@ function zoneNamesFor(card) {
   return allowed.map(z => z === 'attach' ? 'Wearable (attach)' : E.ZONE_LABEL[z] || z).join(', ');
 }
 
-function manualGridHtml(inst, own) {
-  let btns;
-  if (!inst) btns = [['draw1', 'Draw 1'], ['gain10', 'Gain 10%'], ['heal1', 'Heal 1'], ['damage1', 'Deal 1 dmg']];
-  else if (own) {
-    btns = [['draw1', 'Draw 1'], ['gain10', 'Gain 10%'], ['heal1', 'Heal 1'], ['damage1', 'Deal 1 dmg'], ['buff1', '+1 JP'], ['debuff1', '-1 JP'],
-      ['deactivate', 'Deactivate'], ['reactivate', 'Reactivate'], ['virus', '+Virus'], ['light', '+Light'], ['musicbox', '+Music Box'], ['destroy', 'Destroy']];
-  } else {
-    btns = [['debuff1', '-1 JP'], ['deactivate', 'Deactivate'], ['reactivate', 'Reactivate'], ['virus', '+Virus'], ['light', '+Light'], ['destroy', 'Destroy']];
-  }
-  return `<div class="manual-grid">${btns.map(([act, label]) => `<button class="btn" type="button" data-manual="${act}">${label}</button>`).join('')}</div>`;
-}
-
 function abilityLabel(cl, inst) {
   const left = E.abilityUsesLeft(state, inst, cl);
   return `${cl.scrap ? 'SCRAP' : cl.label} · ${left} use${left === 1 ? '' : 's'} left — ${cl.text}`;
@@ -493,24 +481,18 @@ function renderInspector() {
     const optClauses = a.clauses.map((cl, i) => ({ cl, i })).filter(x => x.cl.trigger === 'opt');
     for (const { cl, i } of optClauses) {
       const left = E.abilityUsesLeft(state, inst, cl);
-      const needsManual = !cl.simple;
       actionsHtml += `<button class="btn ability-btn" type="button" data-ability-clause="${i}" ${left <= 0 ? 'disabled' : ''}>
-        ${needsManual ? '⚙ Resolve: ' : '▶ '}${esc(abilityLabel(cl, inst))}</button>`;
+        ▶ ${esc(abilityLabel(cl, inst))}</button>`;
     }
     if (!optClauses.length) actionsHtml += `<div class="insp-note">No activated abilities on this card.</div>`;
   } else if (inst && human && inst.owner !== state.active) {
-    actionsHtml += `<div class="insp-note">Opponent card — use manual adjudication below if an effect targets it.</div>`;
+    actionsHtml += `<div class="insp-note">Opponent card — effects targeting it resolve automatically.</div>`;
   } else if (inst && !human) {
     actionsHtml += `<div class="insp-note">Waiting for the active player.</div>`;
   } else if (!inst && !handSel && !inspHandOk) {
     actionsHtml += `<div class="insp-note">Inspect a card in your hand to select it, or tap a card on the board.</div>`;
   }
 
-  if (human && inst && (ownActive || inst.owner !== state.active)) {
-    actionsHtml += `</div><div class="insp-sub">MANUAL ADJUDICATION (active player)</div>${manualGridHtml(inst, ownActive)}`;
-  } else if (human && !inst && !handSel) {
-    actionsHtml += `</div><div class="insp-sub">MANUAL ADJUDICATION (active player)</div>${manualGridHtml(null, true)}`;
-  }
   actionsHtml += `</div></div>`;
   html += actionsHtml;
   html += `</div>`;
@@ -543,13 +525,6 @@ function renderInspector() {
   el.querySelectorAll('[data-attack]').forEach(b => b.addEventListener('click', () => toggleAttackMode(b.getAttribute('data-attack'))));
   el.querySelectorAll('[data-ability-clause]').forEach(b => b.addEventListener('click', () => {
     attemptAbility(inst.uid, parseInt(b.getAttribute('data-ability-clause'), 10), null);
-  }));
-  el.querySelectorAll('[data-manual]').forEach(b => b.addEventListener('click', () => {
-    const act = b.getAttribute('data-manual');
-    pushUndo();
-    const res = E.applyManualAction(state, act, inst ? inst.uid : null);
-    if (!res.ok) { undoStack.pop(); toast(res.error || 'Cannot do that'); SFX.error(); return; }
-    afterAction();
   }));
 }
 

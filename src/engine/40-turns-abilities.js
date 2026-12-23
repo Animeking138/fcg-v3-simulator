@@ -202,7 +202,7 @@ function getValidTargets(state, p, sourceInst, ops) {
   const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
   const opp = allInPlay(state, oppOf(p)).filter(x => x.zone !== 'wearable');
   for (const op of ops) {
-    if (['debuffTarget', 'deactivateTarget', 'destroyTarget'].includes(op.type)) {
+    if (['debuffTarget', 'deactivateTarget', 'destroyTarget', 'bounceTarget', 'moveTarget'].includes(op.type)) {
       for (const x of all) if (x.uid !== (sourceInst && sourceInst.uid)) add(x);
       if (!out.length) for (const x of all) add(x);
     } else if (['buffTarget', 'reactivateTarget'].includes(op.type)) {
@@ -218,7 +218,7 @@ function getValidTargets(state, p, sourceInst, ops) {
 
 function opsNeedTarget(ops) {
   return ops.some(op =>
-    ['debuffTarget', 'deactivateTarget', 'reactivateTarget', 'destroyTarget', 'buffTarget'].includes(op.type) ||
+    ['debuffTarget', 'deactivateTarget', 'reactivateTarget', 'destroyTarget', 'buffTarget', 'bounceTarget', 'moveTarget'].includes(op.type) ||
     (op.type === 'addCounter' && op.scope === 'target') ||
     op.type === 'removeCounter'
   );
@@ -237,86 +237,33 @@ function activateAbility(state, p, uid, clauseIdx, opts = {}) {
   if (abilityUsesLeft(state, inst, cl) <= 0) return { ok: false, error: 'Ability already used this turn.' };
   if (inst.tapped && !cl.scrap && /\bdeactivate this card\b/i.test(cl.text)) return { ok: false, error: 'Card is deactivated.' };
 
-  if (opsNeedTarget(cl.ops) && !opts.targetUid) {
+  // Auto-select a target deterministically when the clause needs one.
+  let targetUid = opts.targetUid || null;
+  if (!targetUid && opsNeedTarget(cl.ops)) {
     const valid = getValidTargets(state, p, inst, cl.ops);
-    if (valid.length) return { ok: false, needsTarget: true, validUids: valid.map(x => x.uid), clauseIdx, uid };
-  }
-  if (!cl.simple) {
-    return { ok: false, needsManual: true, clause: cl, clauseIdx, uid };
+    if (valid.length) {
+      const oppP = oppOf(p);
+      const oppValid = valid.filter(x => x.owner === oppP);
+      const ownValid = valid.filter(x => x.owner === p);
+      const harmful = (cl.ops || []).some(o => ['debuffTarget', 'deactivateTarget', 'destroyTarget', 'bounceTarget', 'moveTarget'].includes(o.type));
+      if (harmful) {
+        targetUid = (oppValid.slice().sort((x, y) => effectiveJp(state, y) - effectiveJp(state, x))[0] || valid[0]).uid;
+      } else if ((cl.ops || []).some(o => ['buffTarget', 'reactivateTarget'].includes(o.type))) {
+        targetUid = (ownValid.slice().sort((x, y) => effectiveJp(state, y) - effectiveJp(state, x))[0] || valid[0]).uid;
+      } else {
+        targetUid = (valid.includes(inst) ? inst : valid[0]).uid;
+      }
+    }
   }
   const key = clauseUseKey(state, cl);
   inst.optUses[key] = (inst.optUses[key] || 0) + 1;
   state.actionSpent = false;
   addLog(state, `[Ability] ${card.name} — ${cl.label}: ${cl.text}`, 'trigger');
-  executeOps(state, p, cl.ops, inst, { targetUid: opts.targetUid });
+  executeOps(state, p, cl.ops, inst, { targetUid });
   if (cl.scrap) {
     addLog(state, `Scrap: ${card.name} deactivates and is destroyed as a cost.`, 'scrap');
     destroyCard(state, inst, { scrap: true });
   }
   if (state.winner === null) maybePassTurn(state, p, state.actionSpent);
   return { ok: true, executed: true };
-}
-
-function resolveManualClause(state, p, uid, clauseIdx, actions = []) {
-  if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
-  if (state.active !== p) return { ok: false, error: 'Not your turn.' };
-  const inst = findInstByUid(state, uid);
-  if (!inst) return { ok: false, error: 'Card not in play.' };
-  const card = getCard(inst.cardId);
-  const a = analyzeCard(card);
-  const cl = a.clauses[clauseIdx];
-  if (!cl || cl.trigger !== 'opt') return { ok: false, error: 'No such ability.' };
-  if (abilityUsesLeft(state, inst, cl) <= 0) return { ok: false, error: 'Ability already used this turn.' };
-  const key = clauseUseKey(state, cl);
-  inst.optUses[key] = (inst.optUses[key] || 0) + 1;
-  state.actionSpent = false;
-  addLog(state, `[Manual Resolve] ${card.name} — ${cl.label}: ${cl.text}`, 'manual');
-  const opp = oppOf(p);
-  const oppBest = allInPlay(state, opp).filter(x => x.zone !== 'wearable').sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a))[0];
-  for (const act of actions) {
-    if (state.winner !== null) break;
-    if (act === 'auto') executeOps(state, p, cl.ops, inst, {});
-    else if (act === 'draw1') drawCards(state, p, 1);
-    else if (act === 'gain10') gainPower(state, p, 10, `${card.name}: gain 10%`);
-    else if (act === 'heal1') healPlayer(state, p, 1);
-    else if (act === 'damage1') damagePlayer(state, opp, 1);
-    else if (act === 'buff1') { inst.jpCounters++; addLog(state, `${card.name} gains +1 JP counter.`, 'buff'); }
-    else if (act === 'debuff1' && oppBest) { oppBest.jpCounters--; addLog(state, `${cardName(oppBest.cardId)} gets -1 JP counter.`, 'debuff'); }
-    else if (act === 'deactivate' && oppBest) { oppBest.tapped = true; addLog(state, `${cardName(oppBest.cardId)} is deactivated.`, 'tap'); }
-    else if (act === 'reactivate') { inst.tapped = false; addLog(state, `${card.name} reactivates.`, 'ready'); }
-    else if (act === 'virus') addCounterToInst(state, inst, 'Virus', 1);
-    else if (act === 'light') addCounterToInst(state, inst, 'Light', 1);
-    else if (act === 'musicbox') addCounterToInst(state, inst, 'Music Box', 1);
-    else if (act === 'destroy' && oppBest) destroyCard(state, oppBest, { effect: true });
-    else if (act === 'scrap') destroyCard(state, inst, { scrap: true });
-  }
-  if (cl.scrap && (actions.includes('auto') || actions.includes('scrap')) && findInstByUid(state, inst.uid)) {
-    destroyCard(state, inst, { scrap: true });
-  }
-  if (state.winner === null) maybePassTurn(state, p, state.actionSpent);
-  return { ok: true };
-}
-
-function applyManualAction(state, action, uid) {
-  if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
-  const p = state.active;
-  const opp = oppOf(p);
-  const inst = uid ? findInstByUid(state, uid) : null;
-  addLog(state, `[Manual] ${pName(state, p)}: ${action}${inst ? ' on ' + cardName(inst.cardId) : ''}`, 'manual');
-  switch (action) {
-    case 'draw1': drawCards(state, p, 1); break;
-    case 'gain10': gainPower(state, p, 10, `${pName(state, p)} gains 10% (manual)`); break;
-    case 'heal1': healPlayer(state, p, 1); break;
-    case 'damage1': damagePlayer(state, opp, 1); break;
-    case 'buff1': if (inst) { inst.jpCounters++; addLog(state, `${cardName(inst.cardId)} gains +1 JP.`, 'buff'); } break;
-    case 'debuff1': if (inst) { inst.jpCounters--; addLog(state, `${cardName(inst.cardId)} gets -1 JP.`, 'debuff'); } break;
-    case 'deactivate': if (inst) { inst.tapped = true; addLog(state, `${cardName(inst.cardId)} is deactivated.`, 'tap'); } break;
-    case 'reactivate': if (inst) { inst.tapped = false; addLog(state, `${cardName(inst.cardId)} reactivates.`, 'ready'); } break;
-    case 'virus': if (inst) addCounterToInst(state, inst, 'Virus', 1); break;
-    case 'light': if (inst) addCounterToInst(state, inst, 'Light', 1); break;
-    case 'musicbox': if (inst) addCounterToInst(state, inst, 'Music Box', 1); break;
-    case 'destroy': if (inst) destroyCard(state, inst, { effect: true }); break;
-    default: return { ok: false, error: 'Unknown manual action.' };
-  }
-  return { ok: true };
 }

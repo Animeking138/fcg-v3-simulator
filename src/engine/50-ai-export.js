@@ -138,8 +138,8 @@ function aiStep(state) {
     return { done: true, action: 'end' };
   }
 
-  // 2) Activate simple optional abilities
-  if (mem.abilities < 4) {
+  // 2) Activate optional abilities — every clause resolves automatically
+  if (mem.abilities < 6) {
     const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
     for (const inst of own) {
       const card = getCard(inst.cardId);
@@ -147,35 +147,20 @@ function aiStep(state) {
       const a = analyzeCard(card);
       for (let ci = 0; ci < a.clauses.length; ci++) {
         const cl = a.clauses[ci];
-        if (cl.trigger !== 'opt' || !cl.simple) continue;
+        if (cl.trigger !== 'opt') continue;
         if (abilityUsesLeft(state, inst, cl) <= 0) continue;
         const ops = cl.ops || [];
         if (!ops.length) continue;
-        const goodTypes = new Set(['gainPower', 'draw', 'heal', 'damage', 'buffSelf', 'buffAll', 'token', 'addCounter', 'archive', 'debuffTarget', 'deactivateTarget', 'destroyTarget', 'bothDraw', 'opponentDraw']);
-        if (!ops.some(o => goodTypes.has(o.type))) continue;
-        if (ops.some(o => o.type === 'selfDamage' && o.n > 2)) continue;
+        // Skip reactive-only clauses (they trigger on their own).
+        if (/^\s*(?:when|whenever|during|after)\b/i.test(cl.text)) continue;
+        if (cl.scrap && (card.jp || 0) > 1) continue;
         const pay = ops.find(o => o.type === 'payPower');
         if (pay && pay.pct > safeLimit) continue;
         if (ops.some(o => o.type === 'discard') && pl.hand.length <= 1) continue;
-        if (cl.scrap && (card.jp || 0) > 0) continue;
-        let targetUid = null;
-        if (opsNeedTarget(ops)) {
-          const valid = getValidTargets(state, p, inst, ops);
-          if (!valid.length) continue;
-          const oppP = oppOf(p);
-          const oppValid = valid.filter(x => x.owner === oppP);
-          const ownValid = valid.filter(x => x.owner === p);
-          let t = null;
-          if (ops.some(o => ['debuffTarget', 'deactivateTarget', 'destroyTarget'].includes(o.type))) {
-            t = oppValid.sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a))[0] || valid[0];
-          } else if (ops.some(o => ['buffTarget', 'reactivateTarget'].includes(o.type))) {
-            t = ownValid.sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a))[0] || valid[0];
-          } else {
-            t = valid.includes(inst) ? inst : valid[0];
-          }
-          targetUid = t ? t.uid : null;
-        }
-        const res = activateAbility(state, p, inst.uid, ci, { targetUid });
+        if (ops.some(o => o.type === 'selfDamage' && o.n > 2)) continue;
+        if (ops.some(o => o.type === 'destroySelf' || o.type === 'loseGame')) continue;
+        if (opsBenefit(ops) <= 0) continue;
+        const res = activateAbility(state, p, inst.uid, ci, {});
         if (res.ok) {
           mem.abilities++;
           return { done: false, action: 'ability', card: card.name };
@@ -222,7 +207,8 @@ const FCGEngine = {
   createMatch, allInPlay, allInsts, findInstByUid, drawCards, gainPower, spendPower, healPlayer, damagePlayer,
   concede,
   playCard, destroyCard, resolveAttack, previewAttack, findBlocker, beginTurn, endTurn, mulligan,
-  activateAbility, resolveManualClause, applyManualAction, abilityUsesLeft, getValidTargets,
+  activateAbility, abilityUsesLeft, getValidTargets,
+  parseOps, applyOp, executeOps, fireTriggers, autoResolveText, conditionHolds,
   aiMulliganDecision, aiStep,
   fmtSigned, fmtPct, gaugePct, pName, oppOf,
 };

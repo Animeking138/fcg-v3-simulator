@@ -181,7 +181,7 @@ function selectHandCard(index) {
     ui.inspect = { cardId: cid, handIndex: index };
     SFX.error();
     renderAll();
-    toast('This card cannot be played normally — resolve it via effects or manual adjudication.');
+    toast('This card cannot be played normally — it is played by card effects.');
     return;
   }
   ui.sel = { type: 'hand', index, cardId: cid };
@@ -248,20 +248,6 @@ function attemptAbility(uid, clauseIdx, targetUid) {
   if (!inst) return;
   pushUndo();
   const res = E.activateAbility(state, state.active, uid, clauseIdx, targetUid ? { targetUid } : {});
-  if (res.needsTarget) {
-    undoStack.pop();
-    ui.sel = { type: 'abilityTarget', sourceUid: uid, clauseIdx, validUids: res.validUids };
-    ui.inspect = { cardId: inst.cardId, uid };
-    toast('Choose a highlighted card to target.');
-    SFX.softBeep();
-    renderAll();
-    return;
-  }
-  if (res.needsManual) {
-    undoStack.pop();
-    openResolveModal(uid, clauseIdx);
-    return;
-  }
   if (!res.ok) {
     undoStack.pop();
     toast(res.error || 'Cannot use that ability.');

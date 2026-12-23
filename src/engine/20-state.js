@@ -292,6 +292,7 @@ function destroyCard(state, inst, opts = {}) {
     addLog(state, `[Blocked] ${card.name} cannot be removed by effects.`, 'anti');
     return;
   }
+  state._lastKilledCardId = inst.cardId;
   removeInstFromPlay(state, inst);
   const pl = state.players[inst.owner];
   if (card.token) {

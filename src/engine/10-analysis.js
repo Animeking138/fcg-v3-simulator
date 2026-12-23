@@ -75,7 +75,7 @@ function splitClauses(text) {
   return { clauses, passive };
 }
 
-function parseOps(text) {
+function parseOpsLegacy(text) {
   const ops = [];
   const t = String(text || '').replace(/\s+/g, ' ').trim();
   if (!t) return ops;
@@ -162,15 +162,9 @@ function parseOps(text) {
   return ops;
 }
 
-function isSimpleClause(text, ops) {
-  if (!ops.length) return false;
-  const t = String(text || '').replace(/\s+/g, ' ');
-  if (/\b(if|while|for each|for every|either|choose|unless|requirement|depending|per|other than|most|least|highest|lowest|adjacent|random)\b/i.test(t)) return false;
-  if (/\b(move|swap|shuffle|search|reorder|look at|return|gain power equal|costs? -|lower its cost|copy|gain the|use that card|as if|treated as|reveal|salvage)\b/i.test(t)) return false;
-  if (/discard (?:a|an|one) "/i.test(t) || /discard a \[/i.test(t)) return false;
-  if (/\bwhen\b|\bafter\b|\bbefore\b/i.test(t)) return false;
-  return true;
-}
+/* Every clause is resolved automatically; this helper is retained only for
+   backwards compatibility with older call sites. */
+function isSimpleClause() { return true; }
 
 function detectKeywords(card, text) {
   const kw = {
@@ -209,7 +203,7 @@ function analyzeCard(card) {
   };
   for (const cl of clauses) {
     cl.ops = parseOps(cl.text);
-    cl.simple = isSimpleClause(cl.text, cl.ops);
+    cl.scrap = /\bscrap this (?:card|character|one)\b/i.test(cl.text);
     if (!triggers[cl.trigger]) triggers[cl.trigger] = [];
     triggers[cl.trigger].push(cl);
   }
@@ -220,7 +214,7 @@ function analyzeCard(card) {
     const scrapOps = parseOps(scrapText);
     const scrapClause = {
       trigger: 'opt', label: 'Scrap', uses: 1, text: scrapText,
-      ops: scrapOps, simple: isSimpleClause(scrapText, scrapOps), scrap: true,
+      ops: scrapOps, scrap: true,
     };
     clauses.push(scrapClause);
     triggers.opt.push(scrapClause);

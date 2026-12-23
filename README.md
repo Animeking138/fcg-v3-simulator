@@ -91,7 +91,7 @@ each deploy cleanly replaces the previous offline cache.
 - **Inspector:** left dock on desktop (300–330 px), compact dock above the hand on phones. Opens only when a
   card is selected and closes on ✕, Esc, deselect, or an empty-tabletop tap. Shows card art → name →
   type/set/rarity → Power/JP/Credit chips → keyword-highlighted effect text → live state → automatic triggers
-  → stacked actions (play to zone, declare attack, OPT abilities) and manual adjudication controls.
+  → stacked actions (play to zone, declare attack, OPT abilities). Every action resolves automatically.
 - **Chat/log:** bottom-right tab opens a chat-styled, timestamped action log with P1/P2/SYS avatars, names and
   `HH:MM` times. Log-only (no input field); unread badge when collapsed; timestamps are stored on engine log
   entries so they survive undo and reload.
@@ -115,8 +115,10 @@ each deploy cleanly replaces the previous offline cache.
 - **Keywords & counters:** Aggressive, Retired, Unstoppable / Defender, Archive, Scrap, Wearables/Costumes,
   Stacks / Agony, Bizarre, Persistent, Virus and Light counters, Music Box counters (Puppet cards), OPT.
 - **Abilities:** OPT (once per turn, per card copy), mandatory start/end triggers, "When Played"/"When Killed"/
-  "Upon Virus/Light"/"Scrap" clauses. Common effects auto-resolve; complex or unusual clauses are logged and
-  opened in a Resolve / manual adjudication modal.
+  "Upon Virus/Light"/"Scrap" clauses. **Fully automatic:** every clause — conditional (`if`/`unless`), scaling
+  (`for each`/`per`), choice, coin-flip, reveal, move, salvage, play-from, counter and stack effects — is parsed
+  into executable ops and resolved by the engine with deterministic targeting. Unusual clauses are interpreted at
+  resolution time and reported in the action log; there is no manual adjudication UI or manual log path.
 - **Anti-recursion guard:** each turn tracks card provenance so self-salvage and same-copy retrieval loops are
   blocked and logged.
 - **Undo:** snapshot-based undo of the last action (`U` or ☰ → Undo).
@@ -139,15 +141,17 @@ each deploy cleanly replaces the previous offline cache.
 src/style.css              flat tabletop theme (felt/wood, hard edges) + responsive layout
 src/index.template.html    HTML shell (menu, match screen, inspector, chat, hand, modal root)
 src/engine/00-core.js      constants, card init, helpers, log timestamps
-src/engine/10-analysis.js  card text parsing, keywords, allowed zones, JP, attack preview
+src/engine/10-analysis.js  card keyword/clause analysis, allowed zones, JP, attack preview
+src/engine/11-effects.js   automatic effect-text parser (conditions, scaling, filters → ops)
+src/engine/12-resolve.js   condition evaluation, filtering, choice/coin/either resolution, auto fallback
 src/engine/20-state.js     match creation, gauge, health, turn pass logic, concede
 src/engine/30-ops.js       ops interpreter (draw, power, heal, damage, counters, tokens, …)
-src/engine/40-turns-abilities.js  turn flow, triggers, combat, abilities, manual actions
+src/engine/40-turns-abilities.js  turn flow, triggers, combat, abilities, automatic targeting
 src/engine/50-ai-export.js AI heuristic + public FCGEngine export
 src/ui/00-core.js          UI state, storage, icons, helpers, sound engine
 src/ui/10-render.js        renderers (menu, board, hearts, gauge, hand fan, inspector, chat)
 src/ui/15-actions.js       interaction handlers, undo, match lifecycle, AI loop
-src/ui/20-modals.js        mulligan, game over, concede, resolve, piles, presets, rules, new match, settings
+src/ui/20-modals.js        mulligan, game over, concede, piles, presets, rules, new match, settings
 src/ui/25-editor.js        deck editor
 src/ui/26-browser.js       cards database browser
 src/ui/30-main.js          navigation/history, event binding + boot

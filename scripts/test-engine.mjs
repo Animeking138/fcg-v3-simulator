@@ -27,7 +27,7 @@ assert(a.clauses.some(c => c.trigger === 'opt'), 'Freddy has OPT clause');
 const chica = cards.find(c => c.name === 'Chica' && !c.altArt && c.number === '003');
 const ca = E.analyzeCard(chica);
 console.log('Chica:', ca.clauses.map(c => [c.trigger, c.simple, c.ops]));
-assert(ca.clauses.some(c => c.trigger === 'opt' && c.simple && c.ops.some(o => o.type === 'heal')), 'Chica OPT heal parsed');
+assert(ca.clauses.some(c => c.trigger === 'opt' && c.ops.some(o => o.type === 'heal')), 'Chica OPT heal parsed');
 
 const puppet = cards.find(c => c.name.startsWith('The Puppet'));
 const pa = E.analyzeCard(puppet);
@@ -148,6 +148,77 @@ const st4 = E.createMatch({ p1Deck: deck40, p2Deck: deck40, mode: 'hotseat', for
 E.mulligan(st4, 0, false); E.mulligan(st4, 1, false);
 const c2 = E.concede(st4, 1);
 assert(c2.ok && st4.winner === 0 && st4.winReason === 'concede', 'P2 concede awards P1');
+
+// --- automatic engine: every clause resolves, no manual adjudication ---
+let missingOps = 0;
+for (const c of cards) {
+  if (c.altArt) continue;
+  const an = E.analyzeCard(c);
+  for (const cl of an.clauses) if (!cl.ops || !cl.ops.length) missingOps++;
+}
+assert(missingOps === 0, `every clause parses to >=1 op (${missingOps} missing)`);
+
+const condOps = E.parseOps('If you control a [Springlock] card- Draw 1');
+assert(condOps.length === 1 && condOps[0].type === 'draw' && !!condOps[0].cond, 'conditional clause keeps condition');
+const stc = E.createMatch({ p1Deck: deck40, p2Deck: deck40, mode: 'hotseat', format: 'standard' });
+E.mulligan(stc, 0, false); E.mulligan(stc, 1, false);
+const handBefore = stc.players[0].hand.length;
+E.executeOps(stc, 0, condOps, stc.players[0].slots.leftHall || null, {});
+assert(stc.players[0].hand.length === handBefore, 'condition false -> effect skipped');
+
+const perOps = E.parseOps('Draw 1 for each card in your salvage');
+assert(perOps[0] && perOps[0].per, 'for-each scaling captured');
+const stp = E.createMatch({ p1Deck: deck40, p2Deck: deck40, mode: 'hotseat', format: 'standard' });
+E.mulligan(stp, 0, false); E.mulligan(stp, 1, false);
+stp.players[0].discard = [deck40[0], deck40[1], deck40[2]];
+const hb = stp.players[0].hand.length;
+E.executeOps(stp, 0, perOps, null, {});
+assert(stp.players[0].hand.length === hb + 3, 'for-each draws scaled cards');
+
+const coinOps = E.parseOps('Flip a coin- if heads draw 1- if tails gain 10%');
+assert(coinOps[0] && coinOps[0].type === 'auto' && coinOps[0].mode === 'coin', 'coin clause delegated to auto');
+const stcoin = E.createMatch({ p1Deck: deck40, p2Deck: deck40, mode: 'hotseat', format: 'standard' });
+E.mulligan(stcoin, 0, false); E.mulligan(stcoin, 1, false);
+const realRandom = Math.random;
+Math.random = () => 0.1; // heads
+const hcBefore = stcoin.players[0].hand.length;
+E.executeOps(stcoin, 0, coinOps, null, {});
+Math.random = realRandom;
+assert(stcoin.players[0].hand.length === hcBefore + 1, 'coin flip resolves heads branch automatically');
+
+const choiceOps = E.parseOps('Choose one of the following: *Draw 2 cards *Discard 2 cards from your hand');
+assert(choiceOps[0] && choiceOps[0].type === 'auto' && choiceOps[0].mode === 'choice', 'choice clause delegated to auto');
+const stch = E.createMatch({ p1Deck: deck40, p2Deck: deck40, mode: 'hotseat', format: 'standard' });
+E.mulligan(stch, 0, false); E.mulligan(stch, 1, false);
+const chBefore = stch.players[0].hand.length;
+E.executeOps(stch, 0, choiceOps, null, {});
+assert(stch.players[0].hand.length === chBefore + 2, 'choice picks beneficial option automatically');
+
+let manualHits = 0, execErrors = 0;
+for (const c of cards) {
+  if (c.altArt || c.token) continue;
+  const an = E.analyzeCard(c);
+  if (!an.clauses.length) continue;
+  const stm = E.createMatch({ p1Deck: deck40, p2Deck: deck40, mode: 'hotseat', format: 'standard' });
+  E.mulligan(stm, 0, false); E.mulligan(stm, 1, false);
+  const inst = { uid: 'i' + (stm.nextUid++), cardId: c.id, owner: 0, zone: 'leftHall', tapped: false, jpCounters: 0, tempJp: 0, counters: {}, wearables: [], stacks: [], enteredTurn: stm.turnSerial, optUses: {}, flags: {}, hostUid: null };
+  stm.players[0].slots.leftHall = inst;
+  try {
+    for (let i = 0; i < an.clauses.length; i++) {
+      const cl = an.clauses[i];
+      if (cl.trigger === 'opt') E.activateAbility(stm, 0, inst.uid, i, {});
+      else E.executeOps(stm, 0, cl.ops, inst, {});
+      if (stm.phase !== 'playing' || stm.winner !== null) break;
+    }
+  } catch (err) { execErrors++; }
+  for (const l of stm.log) if (l.kind === 'manual' || /\[Manual\]/.test(l.text)) manualHits++;
+}
+assert(execErrors === 0, `all clauses execute without errors (${execErrors} errors)`);
+assert(manualHits === 0, 'no [Manual] log entries produced by any card clause');
+
+// exposed API sanity
+assert(typeof E.activateAbility === 'function' && typeof E.executeOps === 'function', 'automatic engine API exposed');
+assert(E.resolveManualClause === undefined && E.applyManualAction === undefined, 'manual resolution API removed');
 
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nALL TESTS PASSED');
 process.exit(failures ? 1 : 0);
