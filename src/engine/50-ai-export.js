@@ -44,18 +44,23 @@ function aiChooseZone(state, p, card, allowed) {
   const pl = state.players[p];
   const opp = state.players[oppOf(p)];
   if (allowed.includes('attach')) {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && (LANES.includes(x.zone) || x.zone === 'office'))
+    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
       .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
     if (!hosts.length) return null;
     return { zone: 'attach', targetUid: hosts[0].uid };
   }
   if (allowed.includes('persistent')) return { zone: 'persistent' };
+  const kwA = analyzeCard(card).keywords;
   const lanes = allowed.filter(z => LANES.includes(z) && !pl.slots[z]);
   if (lanes.length) {
-    const kw = analyzeCard(card).keywords;
     let best = null, bestScore = -999;
     for (const z of lanes) {
-      const oppCard = opp.slots[z];
+      if (kwA.giant) {
+        const partner = (ADJACENT_LANES[z] || []).find(az => !pl.slots[az]);
+        if (!partner) continue;
+      }
+      const facing = OPPOSING_LANE[z] || z;
+      const oppCard = opp.slots[facing];
       let score = 0;
       if (!oppCard) score = 12;
       else if (oppCard.tapped) score = 10;
@@ -63,14 +68,28 @@ function aiChooseZone(state, p, card, allowed) {
         const diff = (card.jp || 0) - effectiveJp(state, oppCard);
         score = diff > 0 ? 8 + diff : diff === 0 ? 2 : -6;
       }
-      if (opp.slots.office && !opp.slots.office.tapped && !kw.unstoppable) score -= 1;
+      if (!kwA.unstoppable && OFFICE_ZONES.some(o => opp.slots[o] && !opp.slots[o].tapped)) score -= 1;
       if (score > bestScore) { bestScore = score; best = z; }
     }
     if (best) return { zone: best };
   }
-  if (allowed.includes('office') && !pl.slots.office) return { zone: 'office' };
+  for (const z of OFFICE_ZONES) {
+    if (allowed.includes(z) && !pl.slots[z]) return { zone: z };
+  }
   if (allowed.includes('offMap')) return { zone: 'offMap' };
   return null;
+}
+
+function aiAttackLanes(state, atk) {
+  if (!atk) return [];
+  const card = getCard(atk.cardId);
+  const a = card ? analyzeCard(card) : null;
+  if ((a && a.keywords.giant) || getKeywords(state, atk).giant) {
+    if (Array.isArray(atk.span) && atk.span.length) return [atk.span[0]];
+    return LANES.includes(atk.zone) ? [atk.zone] : [];
+  }
+  if (isOfficeZone(atk.zone)) return LANES.slice();
+  return LANES.includes(atk.zone) ? [atk.zone] : [];
 }
 
 function aiCardScore(card) {
@@ -171,18 +190,20 @@ function aiStep(state) {
 
   // 3) Attacks
   const attackers = allInPlay(state, p)
-    .filter(x => LANES.includes(x.zone) && canAttack(state, x))
+    .filter(x => (LANES.includes(x.zone) || isOfficeZone(x.zone)) && canAttack(state, x))
     .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
   for (const atk of attackers) {
     if (state.winner !== null) return { done: true, action: 'gameover' };
     if (!canAttack(state, atk)) continue;
     let bestLane = null, bestVal = -999;
-    for (const lane of LANES) {
-      const pv = previewAttack(state, atk, lane);
+    for (const lane of aiAttackLanes(state, atk)) {
+      let pv;
+      try { pv = previewAttack(state, atk, lane); } catch (e) { continue; }
       let val = -100;
       if (pv.outcome === 'direct') val = 100 + pv.jpA * 2;
       else if (pv.outcome === 'win') val = 60 + pv.jpD * 8;
       else if (pv.outcome === 'tie') val = pv.jpD === 0 ? 5 : -20;
+      else if (pv.outcome === 'pickoff') val = 45 + pv.jpD;
       if (val > bestVal) { bestVal = val; bestLane = lane; }
     }
     if (bestLane && bestVal > 0) {
@@ -200,16 +221,16 @@ function aiStep(state) {
 }
 
 const FCGEngine = {
-  LANES, ZONE_LABEL, ZONE_ORDER,
+  LANES, ZONE_LABEL, ZONE_ORDER, OFFICE_ZONES, OPPOSING_LANE, ADJACENT_LANES,
   initCards, getCard, tokenCardByName, cardName, cardGroupKey, creditCost,
   analyzeCard, allowedZones, effectiveJp, getKeywords, canAttack, keywordTags, describeCardType,
-  counterKey, counterLabel, validateDeck,
+  counterKey, counterLabel, validateDeck, isOfficeZone, outerWearable, effectiveZoneOf, costTier, cardAliases, cardTraits,
   createMatch, allInPlay, allInsts, findInstByUid, drawCards, gainPower, spendPower, healPlayer, damagePlayer,
   concede,
   playCard, destroyCard, resolveAttack, previewAttack, findBlocker, beginTurn, endTurn, mulligan,
   activateAbility, abilityUsesLeft, getValidTargets,
-  parseOps, applyOp, executeOps, fireTriggers, autoResolveText, conditionHolds,
-  aiMulliganDecision, aiStep,
+  parseOps, applyOp, executeOps, fireTriggers, autoResolveText, conditionHolds, requirementHolds, evalRequirementText, requirementText,
+  aiMulliganDecision, aiStep, aiAttackLanes,
   fmtSigned, fmtPct, gaugePct, pName, oppOf,
 };
 root.FCGEngine = FCGEngine;

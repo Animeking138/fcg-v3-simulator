@@ -4,9 +4,12 @@
 const LANES = ['leftHall', 'vent', 'rightHall'];
 const ZONE_LABEL = {
   leftHall: 'Left Hall', vent: 'Vent', rightHall: 'Right Hall',
-  office: 'Office', offMap: 'Off-Map', persistent: 'Customizations', wearable: 'Wearable',
+  office: 'Office 1', office2: 'Office 2', offMap: 'Off-Map', persistent: 'Customizations', wearable: 'Wearable',
 };
-const ZONE_ORDER = ['leftHall', 'vent', 'rightHall', 'office', 'offMap', 'persistent'];
+const ZONE_ORDER = ['leftHall', 'vent', 'rightHall', 'office', 'office2', 'offMap', 'persistent'];
+const OFFICE_ZONES = ['office', 'office2'];
+const OPPOSING_LANE = { leftHall: 'rightHall', vent: 'vent', rightHall: 'leftHall' };
+const ADJACENT_LANES = { leftHall: ['vent'], rightHall: ['vent'], vent: ['leftHall', 'rightHall'] };
 
 const TOKEN_DEFS = {
   bonbon: {
@@ -159,12 +162,33 @@ function effectiveJp(state, inst) {
   }
   // Agony stacks
   if (inst.stacks && inst.stacks.length && /\bAGONY\b/i.test(text)) jp += inst.stacks.length;
-  // Wearables share the slot and add their JP
-  for (const w of (inst.wearables || [])) {
-    const wc = getCard(w.cardId);
-    if (!wc) continue;
-    jp += (wc.jp == null ? 0 : wc.jp) + (w.jpCounters || 0) + (w.tempJp || 0);
+  // Conditional stat bonuses from card texts
+  if (/this card has \+(\d+) JP while it has a "Light" counter on it and 1 \+JP more for every adjacent card with a "Light" counter/i.test(text) && (counters.light || 0) > 0) {
+    jp += 1;
+    if (LANES.includes(inst.zone)) {
+      const idx = LANES.indexOf(inst.zone);
+      for (const z of [LANES[idx - 1], LANES[idx + 1]].filter(Boolean)) {
+        const n = state.players[inst.owner] && state.players[inst.owner].slots[z];
+        if (n && ((n.counters || {}).light || 0) > 0) jp += 1;
+      }
+    }
   }
+  if (/gains \+1 JP while a "Virus" counter is on it but -1 JP on your oppnent'?s turn/i.test(text) && (counters.virus || 0) > 0) {
+    jp += (state.active === inst.owner ? 1 : -1);
+  }
+  if (/this card has \+(\d+) JP while it has a "(?:Virus|Light)" counter/i.test(text)) {
+    const mm = text.match(/this card has \+(\d+) JP while it has a "(?:Virus|Light)" counter/i);
+    const k = /virus/i.test(mm[0]) ? 'virus' : 'light';
+    if ((counters[k] || 0) > 0) jp += parseInt(mm[1], 10);
+  }
+  if (/this card has -2 JP while deactivated/i.test(text) && inst.tapped) jp -= 2;
+  if ((m = text.match(/this card has \+(\d+) JP for every 20% power over 0 either player has/i))) {
+    jp += Math.floor(Math.abs(state.gauge || 0) / 2) * parseInt(m[1], 10);
+  }
+  if (/this card gains \+1 JP for every 4 characters in your salvage/i.test(text)) {
+    jp += Math.floor(((state.players[inst.owner] || {}).discard || []).length / 4);
+  }
+  // Wearables act independently: they do not add their JP to the host.
   return Math.max(0, jp);
 }
 
@@ -184,12 +208,11 @@ function getKeywords(state, inst) {
   if (/While this card has a "Music Box" counter on it-? it becomes a dEFENDEr/i.test(text) && (inst.counters.musicBox || 0) > 0) {
     kw.defender = true;
   }
+  if (/This card is Retired while it has 3 or fewer "Virus" counter/i.test(text) && (inst.counters.virus || 0) <= 3) {
+    kw.retired = true;
+  }
   if (/While you control another "Nightmare" card on your map-? this card becomes a dEFENDEr/i.test(text)) {
     if (allInPlay(state, inst.owner).some(x => x.uid !== inst.uid && /nightmare/i.test(cardName(x.cardId)))) kw.defender = true;
-  }
-  for (const w of (inst.wearables || [])) {
-    const wa = analyzeCard(getCard(w.cardId));
-    for (const k of Object.keys(wa.keywords)) if (wa.keywords[k]) kw[k] = true;
   }
   if (inst.flags && inst.flags.grantedAggressive) kw.aggressive = true;
   if (inst.flags && inst.flags.grantedUnstoppable) kw.unstoppable = true;
@@ -213,4 +236,70 @@ function counterLabel(key) {
   if (key === 'light') return 'Light';
   if (key === 'agony') return 'Agony';
   return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function outerWearable(inst) {
+  if (!inst || !inst.wearables || !inst.wearables.length) return null;
+  return inst.wearables[inst.wearables.length - 1];
+}
+
+function isOfficeZone(zone) {
+  return zone === 'office' || zone === 'office2';
+}
+
+function effectiveZoneOf(state, inst) {
+  if (!inst) return null;
+  if (inst.zone === 'wearable' && inst.hostUid) {
+    const host = findInstByUid(state, inst.hostUid);
+    if (host) return host.zone;
+  }
+  return inst.zone;
+}
+
+function costTier(power) {
+  if (power == null) return 'none';
+  if (power < 0) return 'neg';
+  if (power === 0) return 'zero';
+  if (power <= 30) return 'low';
+  if (power <= 60) return 'mid';
+  if (power <= 90) return 'high';
+  return 'max';
+}
+
+function cardAliases(card) {
+  if (!card) return [];
+  const out = new Set();
+  const name = String(card.name || '');
+  const quoted = name.match(/"([^"]+)"/g) || [];
+  for (const q of quoted) {
+    for (const part of q.replace(/"/g, '').split(/[,/]/)) {
+      const v = part.trim();
+      if (v) out.add(v);
+    }
+  }
+  if (/\bmangle\b/i.test(name)) { out.add('Funtime Foxy'); out.add('Toy Foxy'); }
+  if (/nightmarionne/i.test(name)) out.add('Nightmare Puppet');
+  return Array.from(out);
+}
+
+function cardTraits(card) {
+  if (!card) return [];
+  return [card.design || '', card.type || '', ...cardAliases(card)].join(' ').split(/[^A-Za-z0-9]+/).filter(Boolean);
+}
+
+/* Resolution-chain scope used by the anti-recursion rule: cards played or
+   retrieved from salvage cannot target themselves or another copy with the
+   same name in that chain. A top-level action opens a fresh chain; nested
+   triggers/effects share it. */
+function runResolutionChain(state, fn) {
+  if (!state) return fn();
+  const top = (state._chainDepth || 0) === 0;
+  if (top) state._chainRetrieved = {};
+  state._chainDepth = (state._chainDepth || 0) + 1;
+  try {
+    return fn();
+  } finally {
+    state._chainDepth = Math.max(0, (state._chainDepth || 1) - 1);
+    if (state._chainDepth === 0) state._chainRetrieved = {};
+  }
 }

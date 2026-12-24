@@ -398,7 +398,7 @@ select { cursor: pointer; }
   display: flex; align-items: center; justify-content: center;
   overflow: hidden; cursor: pointer; border-radius: 0;
 }
-.lane-row.outer .slot { max-width: 47%; }
+.lane-row.outer .slot { max-width: 31%; }
 .slot-letter {
   position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
   font-family: var(--display); font-size: clamp(26px, 3.4vw, 46px);
@@ -410,7 +410,7 @@ select { cursor: pointer; }
   letter-spacing: .5px; text-transform: uppercase; color: var(--paper-dim);
   pointer-events: none; white-space: nowrap;
 }
-.slot.office { border-color: var(--ink); }
+.slot.office, .slot.office2 { border-color: var(--ink); }
 .slot.offMap { border-color: var(--ink); }
 .slot.targetable .slot-letter { color: var(--mustard); }
 .slot.targetable {
@@ -751,6 +751,7 @@ select { cursor: pointer; }
   font-size: 9px; font-weight: 600; padding: 1px 5px; margin: 1px 2px 1px 0;
   letter-spacing: .4px; text-transform: uppercase;
 }
+button.pill { cursor: pointer; font-family: var(--mono); }
 .pill.mustard { background: var(--mustard); color: var(--ink); border-color: var(--ink); }
 .pill.teal { background: var(--teal); color: var(--paper); border-color: var(--ink); }
 .pill.crimson { background: var(--crimson); color: var(--paper); border-color: var(--ink); }
@@ -1058,7 +1059,7 @@ select { cursor: pointer; }
   .lanes-area { padding: 0 2px; gap: 2px; --slot-w: clamp(56px, 15.5vw, 76px); }
   .lane-row { gap: 4px; }
   .slot { max-width: 32%; border-width: 1.5px; }
-  .lane-row.outer .slot { max-width: 47%; }
+  .lane-row.outer .slot { max-width: 31%; }
   .slot-label { font-size: 6px; top: 1px; left: 2px; letter-spacing: .2px; }
   .slot-letter { font-size: clamp(20px, 7vw, 30px); }
   .slot .preview-hint { font-size: 6.5px; }
@@ -1232,3 +1233,34 @@ select { cursor: pointer; }
   .slot { height: 96px; width: auto; min-width: 54px; }
   .ed-card img, .ed-card .token-art { height: 118px; }
 }
+
+/* ==========================================================================
+   COST COLOR TIERS (spec: purple neg, white 0, green 10-30, yellow 40-60,
+   red 70-90, black 100)
+   ========================================================================== */
+:root {
+  --tier-neg: #8E5CD9;
+  --tier-zero: #F2E9D8;
+  --tier-low: #4FAE68;
+  --tier-mid: #D9B83F;
+  --tier-high: #D45445;
+  --tier-max: #14110F;
+}
+.hand-card, .mini-card, .chip { --tier-color: var(--paper-dim); }
+.tier-neg { --tier-color: var(--tier-neg); }
+.tier-zero { --tier-color: var(--tier-zero); }
+.tier-low { --tier-color: var(--tier-low); }
+.tier-mid { --tier-color: var(--tier-mid); }
+.tier-high { --tier-color: var(--tier-high); }
+.tier-max { --tier-color: var(--tier-max); }
+.hand-card .name-bar { border-left: 4px solid var(--tier-color); }
+.hand-card.tier-max .name-bar { border-left-color: var(--tier-mid); }
+.mini-card .name-bar { border-left: 3px solid var(--tier-color); }
+.mini-card.tier-max .name-bar { border-left-color: var(--tier-mid); }
+.mini-card.tier-neg { box-shadow: 0 0 0 2px var(--tier-neg), 1px 1px 0 var(--shadow); }
+.chip.tier-neg b { color: #C7A6FF; }
+.chip.tier-zero b { color: var(--tier-zero); }
+.chip.tier-low b { color: #8FE3A6; }
+.chip.tier-mid b { color: #F0D36A; }
+.chip.tier-high b { color: #FF8A7D; }
+.chip.tier-max b { color: #F2E9D8; }

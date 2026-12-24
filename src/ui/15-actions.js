@@ -230,11 +230,11 @@ function toggleAttackMode(uid) {
   renderAll();
 }
 
-function doAttack(lane) {
+function doAttack(lane, targetUid) {
   if (!state || !isHumanTurn() || !ui.sel || ui.sel.type !== 'attacker') return;
   const uid = ui.sel.uid;
   pushUndo();
-  const res = E.resolveAttack(state, uid, lane);
+  const res = E.resolveAttack(state, uid, lane, targetUid ? { targetUid } : {});
   if (!res.ok) { undoStack.pop(); toast(res.error || 'Attack failed'); SFX.error(); return; }
   ui.sel = null;
   const inst = E.findInstByUid(state, uid);
@@ -293,8 +293,12 @@ function handleInstClick(inst, zoneEl) {
     return;
   }
   if (ui.sel && ui.sel.type === 'attacker') {
-    if (inst.owner !== state.active && E.LANES.includes(inst.zone)) { doAttack(inst.zone); return; }
     if (ui.sel.uid === inst.uid) { toggleAttackMode(inst.uid); return; }
+    if (inst.owner !== state.active) {
+      const attacker = E.findInstByUid(state, ui.sel.uid);
+      const info = attacker ? attackTargetFor(attacker, inst.owner, inst.zone, inst) : null;
+      if (info) { doAttack(info.sourceLane, info.targetUid); return; }
+    }
     ui.sel = null;
     ui.inspect = { cardId: inst.cardId, uid: inst.uid };
     renderAll();
@@ -340,7 +344,11 @@ function handleInstClick(inst, zoneEl) {
 function handleZoneClick(p, zone) {
   if (!state) return;
   if (ui.sel && ui.sel.type === 'attacker') {
-    if (p !== state.active && E.LANES.includes(zone)) { doAttack(zone); return; }
+    if (p !== state.active) {
+      const attacker = E.findInstByUid(state, ui.sel.uid);
+      const info = attacker ? attackTargetFor(attacker, p, zone, null) : null;
+      if (info) { doAttack(info.sourceLane, null); return; }
+    }
     ui.sel = null;
     renderAll();
     return;

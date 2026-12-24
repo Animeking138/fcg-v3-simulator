@@ -415,7 +415,7 @@ select { cursor: pointer; }
   display: flex; align-items: center; justify-content: center;
   overflow: hidden; cursor: pointer; border-radius: 0;
 }
-.lane-row.outer .slot { max-width: 47%; }
+.lane-row.outer .slot { max-width: 31%; }
 .slot-letter {
   position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
   font-family: var(--display); font-size: clamp(26px, 3.4vw, 46px);
@@ -427,7 +427,7 @@ select { cursor: pointer; }
   letter-spacing: .5px; text-transform: uppercase; color: var(--paper-dim);
   pointer-events: none; white-space: nowrap;
 }
-.slot.office { border-color: var(--ink); }
+.slot.office, .slot.office2 { border-color: var(--ink); }
 .slot.offMap { border-color: var(--ink); }
 .slot.targetable .slot-letter { color: var(--mustard); }
 .slot.targetable {
@@ -768,6 +768,7 @@ select { cursor: pointer; }
   font-size: 9px; font-weight: 600; padding: 1px 5px; margin: 1px 2px 1px 0;
   letter-spacing: .4px; text-transform: uppercase;
 }
+button.pill { cursor: pointer; font-family: var(--mono); }
 .pill.mustard { background: var(--mustard); color: var(--ink); border-color: var(--ink); }
 .pill.teal { background: var(--teal); color: var(--paper); border-color: var(--ink); }
 .pill.crimson { background: var(--crimson); color: var(--paper); border-color: var(--ink); }
@@ -1075,7 +1076,7 @@ select { cursor: pointer; }
   .lanes-area { padding: 0 2px; gap: 2px; --slot-w: clamp(56px, 15.5vw, 76px); }
   .lane-row { gap: 4px; }
   .slot { max-width: 32%; border-width: 1.5px; }
-  .lane-row.outer .slot { max-width: 47%; }
+  .lane-row.outer .slot { max-width: 31%; }
   .slot-label { font-size: 6px; top: 1px; left: 2px; letter-spacing: .2px; }
   .slot-letter { font-size: clamp(20px, 7vw, 30px); }
   .slot .preview-hint { font-size: 6.5px; }
@@ -1250,6 +1251,37 @@ select { cursor: pointer; }
   .ed-card img, .ed-card .token-art { height: 118px; }
 }
 
+/* ==========================================================================
+   COST COLOR TIERS (spec: purple neg, white 0, green 10-30, yellow 40-60,
+   red 70-90, black 100)
+   ========================================================================== */
+:root {
+  --tier-neg: #8E5CD9;
+  --tier-zero: #F2E9D8;
+  --tier-low: #4FAE68;
+  --tier-mid: #D9B83F;
+  --tier-high: #D45445;
+  --tier-max: #14110F;
+}
+.hand-card, .mini-card, .chip { --tier-color: var(--paper-dim); }
+.tier-neg { --tier-color: var(--tier-neg); }
+.tier-zero { --tier-color: var(--tier-zero); }
+.tier-low { --tier-color: var(--tier-low); }
+.tier-mid { --tier-color: var(--tier-mid); }
+.tier-high { --tier-color: var(--tier-high); }
+.tier-max { --tier-color: var(--tier-max); }
+.hand-card .name-bar { border-left: 4px solid var(--tier-color); }
+.hand-card.tier-max .name-bar { border-left-color: var(--tier-mid); }
+.mini-card .name-bar { border-left: 3px solid var(--tier-color); }
+.mini-card.tier-max .name-bar { border-left-color: var(--tier-mid); }
+.mini-card.tier-neg { box-shadow: 0 0 0 2px var(--tier-neg), 1px 1px 0 var(--shadow); }
+.chip.tier-neg b { color: #C7A6FF; }
+.chip.tier-zero b { color: var(--tier-zero); }
+.chip.tier-low b { color: #8FE3A6; }
+.chip.tier-mid b { color: #F0D36A; }
+.chip.tier-high b { color: #FF8A7D; }
+.chip.tier-max b { color: #F2E9D8; }
+
 </style>
 </head>
 <body>
@@ -1365,9 +1397,12 @@ select { cursor: pointer; }
 const LANES = ['leftHall', 'vent', 'rightHall'];
 const ZONE_LABEL = {
   leftHall: 'Left Hall', vent: 'Vent', rightHall: 'Right Hall',
-  office: 'Office', offMap: 'Off-Map', persistent: 'Customizations', wearable: 'Wearable',
+  office: 'Office 1', office2: 'Office 2', offMap: 'Off-Map', persistent: 'Customizations', wearable: 'Wearable',
 };
-const ZONE_ORDER = ['leftHall', 'vent', 'rightHall', 'office', 'offMap', 'persistent'];
+const ZONE_ORDER = ['leftHall', 'vent', 'rightHall', 'office', 'office2', 'offMap', 'persistent'];
+const OFFICE_ZONES = ['office', 'office2'];
+const OPPOSING_LANE = { leftHall: 'rightHall', vent: 'vent', rightHall: 'leftHall' };
+const ADJACENT_LANES = { leftHall: ['vent'], rightHall: ['vent'], vent: ['leftHall', 'rightHall'] };
 
 const TOKEN_DEFS = {
   bonbon: {
@@ -1520,12 +1555,33 @@ function effectiveJp(state, inst) {
   }
   // Agony stacks
   if (inst.stacks && inst.stacks.length && /\bAGONY\b/i.test(text)) jp += inst.stacks.length;
-  // Wearables share the slot and add their JP
-  for (const w of (inst.wearables || [])) {
-    const wc = getCard(w.cardId);
-    if (!wc) continue;
-    jp += (wc.jp == null ? 0 : wc.jp) + (w.jpCounters || 0) + (w.tempJp || 0);
+  // Conditional stat bonuses from card texts
+  if (/this card has \+(\d+) JP while it has a "Light" counter on it and 1 \+JP more for every adjacent card with a "Light" counter/i.test(text) && (counters.light || 0) > 0) {
+    jp += 1;
+    if (LANES.includes(inst.zone)) {
+      const idx = LANES.indexOf(inst.zone);
+      for (const z of [LANES[idx - 1], LANES[idx + 1]].filter(Boolean)) {
+        const n = state.players[inst.owner] && state.players[inst.owner].slots[z];
+        if (n && ((n.counters || {}).light || 0) > 0) jp += 1;
+      }
+    }
   }
+  if (/gains \+1 JP while a "Virus" counter is on it but -1 JP on your oppnent'?s turn/i.test(text) && (counters.virus || 0) > 0) {
+    jp += (state.active === inst.owner ? 1 : -1);
+  }
+  if (/this card has \+(\d+) JP while it has a "(?:Virus|Light)" counter/i.test(text)) {
+    const mm = text.match(/this card has \+(\d+) JP while it has a "(?:Virus|Light)" counter/i);
+    const k = /virus/i.test(mm[0]) ? 'virus' : 'light';
+    if ((counters[k] || 0) > 0) jp += parseInt(mm[1], 10);
+  }
+  if (/this card has -2 JP while deactivated/i.test(text) && inst.tapped) jp -= 2;
+  if ((m = text.match(/this card has \+(\d+) JP for every 20% power over 0 either player has/i))) {
+    jp += Math.floor(Math.abs(state.gauge || 0) / 2) * parseInt(m[1], 10);
+  }
+  if (/this card gains \+1 JP for every 4 characters in your salvage/i.test(text)) {
+    jp += Math.floor(((state.players[inst.owner] || {}).discard || []).length / 4);
+  }
+  // Wearables act independently: they do not add their JP to the host.
   return Math.max(0, jp);
 }
 
@@ -1545,12 +1601,11 @@ function getKeywords(state, inst) {
   if (/While this card has a "Music Box" counter on it-? it becomes a dEFENDEr/i.test(text) && (inst.counters.musicBox || 0) > 0) {
     kw.defender = true;
   }
+  if (/This card is Retired while it has 3 or fewer "Virus" counter/i.test(text) && (inst.counters.virus || 0) <= 3) {
+    kw.retired = true;
+  }
   if (/While you control another "Nightmare" card on your map-? this card becomes a dEFENDEr/i.test(text)) {
     if (allInPlay(state, inst.owner).some(x => x.uid !== inst.uid && /nightmare/i.test(cardName(x.cardId)))) kw.defender = true;
-  }
-  for (const w of (inst.wearables || [])) {
-    const wa = analyzeCard(getCard(w.cardId));
-    for (const k of Object.keys(wa.keywords)) if (wa.keywords[k]) kw[k] = true;
   }
   if (inst.flags && inst.flags.grantedAggressive) kw.aggressive = true;
   if (inst.flags && inst.flags.grantedUnstoppable) kw.unstoppable = true;
@@ -1574,6 +1629,72 @@ function counterLabel(key) {
   if (key === 'light') return 'Light';
   if (key === 'agony') return 'Agony';
   return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function outerWearable(inst) {
+  if (!inst || !inst.wearables || !inst.wearables.length) return null;
+  return inst.wearables[inst.wearables.length - 1];
+}
+
+function isOfficeZone(zone) {
+  return zone === 'office' || zone === 'office2';
+}
+
+function effectiveZoneOf(state, inst) {
+  if (!inst) return null;
+  if (inst.zone === 'wearable' && inst.hostUid) {
+    const host = findInstByUid(state, inst.hostUid);
+    if (host) return host.zone;
+  }
+  return inst.zone;
+}
+
+function costTier(power) {
+  if (power == null) return 'none';
+  if (power < 0) return 'neg';
+  if (power === 0) return 'zero';
+  if (power <= 30) return 'low';
+  if (power <= 60) return 'mid';
+  if (power <= 90) return 'high';
+  return 'max';
+}
+
+function cardAliases(card) {
+  if (!card) return [];
+  const out = new Set();
+  const name = String(card.name || '');
+  const quoted = name.match(/"([^"]+)"/g) || [];
+  for (const q of quoted) {
+    for (const part of q.replace(/"/g, '').split(/[,/]/)) {
+      const v = part.trim();
+      if (v) out.add(v);
+    }
+  }
+  if (/\bmangle\b/i.test(name)) { out.add('Funtime Foxy'); out.add('Toy Foxy'); }
+  if (/nightmarionne/i.test(name)) out.add('Nightmare Puppet');
+  return Array.from(out);
+}
+
+function cardTraits(card) {
+  if (!card) return [];
+  return [card.design || '', card.type || '', ...cardAliases(card)].join(' ').split(/[^A-Za-z0-9]+/).filter(Boolean);
+}
+
+/* Resolution-chain scope used by the anti-recursion rule: cards played or
+   retrieved from salvage cannot target themselves or another copy with the
+   same name in that chain. A top-level action opens a fresh chain; nested
+   triggers/effects share it. */
+function runResolutionChain(state, fn) {
+  if (!state) return fn();
+  const top = (state._chainDepth || 0) === 0;
+  if (top) state._chainRetrieved = {};
+  state._chainDepth = (state._chainDepth || 0) + 1;
+  try {
+    return fn();
+  } finally {
+    state._chainDepth = Math.max(0, (state._chainDepth || 1) - 1);
+    if (state._chainDepth === 0) state._chainRetrieved = {};
+  }
 }
 
 /* ==========================================================================
@@ -1754,12 +1875,15 @@ function detectKeywords(card, text) {
   kw.unstoppable = /(^|\n)\s*unstoppable\b/i.test(text) || /unstoppable\s*\(this card can't be blocked/i.test(text);
   kw.retired = /(^|\n)\s*retired\b/i.test(text) || /retired\s*\(this card can't attack/i.test(text);
   kw.defender = /(^|\n)\s*defender\b/i.test(text) || /defender\s*\(this card (?:can )?block/i.test(text);
-  kw.persistent = /(^|\n)\s*persistent\b/i.test(text) || /persistent\s*\(/i.test(text);
+  kw.persistent = /(^|\n)\s*pers(?:is|i[sn])tent\b/i.test(text) || /persistent\s*\(/i.test(text);
   kw.archive = /\barchive\b/i.test(text);
-  kw.bizarre = /\bbizarre\b/i.test(text);
+  // Ignore bracketed/trait references such as [Bizarre] or {BIzaRRE} when
+  // deciding whether the card itself carries the keyword.
+  const plainText = text.replace(/\{[^}]*\}|\[[^\]]*\]/g, ' ');
+  kw.bizarre = /(?:^|[.,\n]\s*|\s)bizarre\b/i.test(plainText) && /\bbizarre\b/i.test(plainText);
   kw.scrap = /(^|\n)\s*SCRAP\b/i.test(text) || /\bSCRAP this card\b/i.test(text);
   kw.agony = /\bagony\b/i.test(text);
-  kw.giant = /\bgiant\b/i.test(text);
+  kw.giant = /(^|[.,\n]\s*)giant\b/i.test(plainText);
   kw.hoax = /\bhoax\b/i.test(text);
   kw.wearable = /costume/i.test(card.type || '') || /\bworn by\b|\bwearable\b/i.test(text);
   return kw;
@@ -1785,6 +1909,7 @@ function analyzeCard(card) {
     if (!triggers[cl.trigger]) triggers[cl.trigger] = [];
     triggers[cl.trigger].push(cl);
   }
+  clauses.forEach((cl, i) => { cl._idx = i; });
   // SCRAP abilities live in the passive prefix (e.g. "SCRAP this card- ...")
   const scrapLines = passive.split('\n').filter(l => /\bSCRAP\b/i.test(l));
   if (scrapLines.length) {
@@ -1794,6 +1919,7 @@ function analyzeCard(card) {
       trigger: 'opt', label: 'Scrap', uses: 1, text: scrapText,
       ops: scrapOps, scrap: true,
     };
+    scrapClause._idx = clauses.length;
     clauses.push(scrapClause);
     triggers.opt.push(scrapClause);
     triggers.scrap.push(scrapClause);
@@ -1805,7 +1931,7 @@ function analyzeCard(card) {
     triggers,
     passive,
     ops: parseOps(passive),
-    cantAttack: /\bcan(?:'t|not) attack\b/i.test(text) || keywords.retired,
+    cantAttack: keywords.retired || /\b(?:can(?:'t|not)|won't) attack\b(?![^.]*\b(?:unless|if|while|directly|without)\b)/i.test(text),
     immuneEffects: /can(?:'t|not) be (?:removed from play|destroyed) by (?:card )?effects/i.test(text),
     cannotBeKilledByEffects: /can(?:'t|not) be (?:removed from play|destroyed) by (?:card )?effects/i.test(text),
   };
@@ -1813,12 +1939,23 @@ function analyzeCard(card) {
   return analysis;
 }
 
+function isCustomizationCard(card) {
+  if (!card) return false;
+  return /customization/i.test(card.type || '');
+}
+
+function isOneShotCustomization(card) {
+  if (!isCustomizationCard(card)) return false;
+  return !analyzeCard(card).keywords.persistent;
+}
+
 function allowedZones(card) {
   if (!card) return [];
   const type = card.type || '';
   const a = analyzeCard(card);
-  if (/costume/i.test(type) || a.keywords.wearable) return ['attach'];
-  if (/customization/i.test(type) || (a.keywords.persistent && card.jp == null)) return ['persistent'];
+  if (/costume/i.test(type) || a.keywords.wearable || /\bcan be WORN by\b/i.test(card.effect || '') ||
+      /must be played on a card that can(?: it can)? WEAR/i.test(card.effect || '')) return ['attach'];
+  if (isCustomizationCard(card) || (a.keywords.persistent && card.jp == null)) return ['persistent'];
   const raw = String(card.map || '').toLowerCase();
   const tokens = raw.split(/[\/,]/).map(s => s.trim().replace(/_/g, ' ')).filter(Boolean);
   const zones = new Set();
@@ -1829,28 +1966,73 @@ function allowedZones(card) {
     else if (tk === 'vent') zones.add('vent');
     else if (tk.includes('front')) { LANES.forEach(z => zones.add(z)); }
     else if (tk === 'halls') { zones.add('leftHall'); zones.add('rightHall'); }
-    else if (tk.includes('office')) zones.add('office');
+    else if (tk.includes('office')) {
+      if (tk.includes('left office')) zones.add('office');
+      else if (tk.includes('right office')) zones.add('office2');
+      else { zones.add('office'); zones.add('office2'); }
+    }
     else if (tk === 'left side') { zones.add('leftHall'); zones.add('office'); }
-    else if (tk === 'right side') { zones.add('rightHall'); zones.add('office'); }
-    else if (tk === 'omni' || tk === 'uber' || tk.includes('omni')) { LANES.forEach(z => zones.add(z)); zones.add('office'); zones.add('offMap'); }
-    else if (tk === 'opponent') { LANES.forEach(z => zones.add(z)); zones.add('office'); }
+    else if (tk === 'right side') { zones.add('rightHall'); zones.add('office2'); }
+    else if (tk === 'omni' || tk === 'uber' || tk.includes('omni')) { LANES.forEach(z => zones.add(z)); zones.add('office'); zones.add('office2'); zones.add('offMap'); }
+    else if (tk.startsWith('opponent')) {
+      if (tk.includes('vent')) zones.add('vent');
+      else if (tk.includes('front')) LANES.forEach(z => zones.add(z));
+      else { LANES.forEach(z => zones.add(z)); zones.add('office'); zones.add('office2'); }
+    }
   }
   if (!zones.size) zones.add('offMap');
   return Array.from(zones);
 }
 
-function canAttack(state, inst) {
+function canAttack(state, inst, opts = {}) {
   if (!inst || state.phase !== 'playing' || state.winner !== null) return false;
   if (inst.owner !== state.active) return false;
   if (inst.tapped) return false;
-  if (!LANES.includes(inst.zone)) return false;
+  const zone = effectiveZoneOf(state, inst);
+  if (!LANES.includes(zone) && !isOfficeZone(zone)) return false;
   const card = getCard(inst.cardId);
   if (!card) return false;
   const a = analyzeCard(card);
   const kw = getKeywords(state, inst);
-  if (a.cantAttack || kw.retired) return false;
-  if (inst.flags && inst.flags.cantAttack) return false;
+  const text = card.effect || '';
+  if (kw.retired && !opts.ignoreRetired) return false;
+  if (inst.flags && inst.flags.cantAttack && !opts.ignoreRetired) return false;
+  if (a.cantAttack && !opts.ignoreRetired) return false;
+  if (/\b(?:this card|it) won't attack\b/i.test(text)) return false;
+  if (/can't attack under any conditions/i.test(text)) return false;
+  if (/can't attack or block normally/i.test(text) && !opts.ignoreRetired) return false;
   if (inst.enteredTurn === state.turnSerial && !kw.aggressive) return false;
+  const hasVirus = ((inst.counters || {}).virus || 0) > 0;
+  const isWorn = inst.zone === 'wearable' || !!(inst.wearables && inst.wearables.length);
+  if (/can't attack unless (?:it being WORN or )?has a Virus/i.test(text) && !(hasVirus || isWorn)) return false;
+  if (/can't attack unless (?:it being )?WORN/i.test(text) && !isWorn) return false;
+  if (/this card can only attack if it has a "Virus" counter/i.test(text) && !hasVirus) return false;
+  if (/This card has two modes- "Lights On" & "Lights Off"/i.test(text) && inst.flags && inst.flags.lightsOff === false) return false;
+  const opp = state.players[oppOf(inst.owner)];
+  if (/can't (?:block or )?attack if there are less then 2 card on your opponent's map/i.test(text)) {
+    const n = allInPlay(state, oppOf(inst.owner)).filter(x => x.zone !== 'wearable').length;
+    if (n < 2) return false;
+  }
+  if (/can't attack unless there's a deactivated card in your opponent's office/i.test(text)) {
+    if (!OFFICE_ZONES.some(z => opp.slots[z] && opp.slots[z].tapped)) return false;
+  }
+  if (/cannot attack while it has counters/i.test(text)) {
+    const tot = Object.values(inst.counters || {}).reduce((x, y) => x + y, 0) + (inst.jpCounters || 0);
+    if (tot > 0) return false;
+  }
+  if (/can't attack or block unless you discard a card/i.test(text) && !(state.players[inst.owner].hand.length > 0)) return false;
+  if (/can't attack unless an effect/i.test(text) && !opts.ignoreRetired) return false;
+  if (/cannot attack if there's an active card in its path/i.test(text) || /can't attack while there's an active card in its path/i.test(text)) {
+    const pathBlocked = (lane) => {
+      const z = OPPOSING_LANE[lane] || lane;
+      const front = opp.slots[z];
+      if (laneBlockerFor(state, front)) return true;
+      return OFFICE_ZONES.some(o => laneBlockerFor(state, opp.slots[o]));
+    };
+    if (isOfficeZone(zone)) {
+      if (!LANES.some(lane => !pathBlocked(lane))) return false;
+    } else if (pathBlocked(zone)) return false;
+  }
   return true;
 }
 
@@ -2222,20 +2404,45 @@ const FILTER_STOP = new Set(('a an the card cards character characters you your 
   'counters jp power damage health name named type design trait same different each every all is are be being was were would could should must may can ' +
   'than less equal greater below above exactly only up as if when then there no not').split(/\s+/));
 
-function filterWords(filter) {
+function filterAlternatives(filter) {
   const q = quotedFilters(filter);
-  if (q.length) return q.map(s => s.toLowerCase());
-  return String(filter || '').toLowerCase().replace(/["'{}[\]]/g, ' ').split(/[^a-z0-9-]+/)
-    .filter(w => w.length >= 3 && !FILTER_STOP.has(w));
+  if (q.length) return q;
+  const s = String(filter || '').replace(/[\[\]{}"']/g, ' ');
+  return s.split(/\s*(?:,|&\/or|\/|\bor\b)\s*/i).map(x => x.trim()).filter(Boolean);
 }
+
+function filterWords(filter) {
+  return String(filter || '').toLowerCase().replace(/[^a-z0-9-]+/g, ' ')
+    .split(/\s+/)
+    .filter(w => w.length >= 2 && !FILTER_STOP.has(w));
+}
+
+// Keywords/counter names that filters look for in a card's rules text. Other
+// filters match only identity fields (name/type/design/traits/aliases), so card
+// effect prose cannot create false-positive name/trait matches.
+const FILTER_TEXT_WORDS = new Set([
+  'agony', 'bizarre', 'giant', 'retired', 'unstoppable', 'defender', 'archive',
+  'scrap', 'persistent', 'wearable', 'aggressive', 'hoax', 'virus', 'light',
+  'fire', 'cookie', 'blue', 'hour', 'blank', 'music box', 'glitchtrap',
+]);
 
 function matchesFilter(state, inst, filter) {
   if (!filter) return true;
-  const words = filterWords(filter);
-  if (!words.length) return true;
   const c = getCard(inst.cardId) || {};
-  const hay = ((c.name || '') + ' ' + (c.type || '') + ' ' + (c.design || '') + ' ' + (c.effect || '')).toLowerCase();
-  return words.some(w => hay.includes(w));
+  const aliases = typeof cardAliases === 'function' ? cardAliases(c) : [];
+  const hay = [c.name || '', c.type || '', c.design || '', ...(typeof cardTraits === 'function' ? cardTraits(c) : []), ...aliases].join(' ').toLowerCase();
+  const effectHay = String(c.effect || '').toLowerCase();
+  const textWordHit = w => FILTER_TEXT_WORDS.has(w) && effectHay.includes(w);
+  const alts = filterAlternatives(filter);
+  if (!alts.length) return true;
+  return alts.some(alt => {
+    const raw = String(alt || '').trim().toLowerCase().replace(/[^a-z0-9 -]+/g, '').trim();
+    if (!raw) return true;
+    if (hay.includes(raw) || textWordHit(raw)) return true;
+    const words = filterWords(raw);
+    if (!words.length) return true;
+    return words.every(w => hay.includes(w) || textWordHit(w));
+  });
 }
 
 function evalCondBody(state, p, body, sourceInst) {
@@ -2243,39 +2450,237 @@ function evalCondBody(state, p, body, sourceInst) {
   if (!b) return true;
   const power = powerOf(state, p);
   let m;
+  const ownInPlay = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
+  const oppInPlay = () => allInPlay(state, oppOf(p)).filter(x => x.zone !== 'wearable');
+  const handCards = () => (state.players[p].hand || []).map(id => ({ cardId: id }));
+  const allCardsInPlay = () => allInsts(state).filter(x => x.zone !== 'wearable');
+
+  // Explicit "no cards ..." conditions (these contain 'no' instead of a negated verb).
+  if (/\b(?:have|has|there (?:are|is))\s+no\b|^\s*no\s+(?:cards?|characters?)\b/.test(b)) {
+    let mNo = b.match(/no\s+(?:cards?|characters?)\s*(?:with\s+|that\s+have\s+)?(.+?)\s+in\s+(?:your\s+|the\s+)?(hand|deck|salvage|play|map)/);
+    if (mNo) {
+      const filter = mNo[1];
+      const where = mNo[2];
+      if (where === 'hand') return !handCards().some(x => matchesFilter(state, x, filter));
+      if (where === 'deck') return !state.players[p].deck.some(cid => matchesFilter(state, { cardId: cid }, filter));
+      if (where === 'salvage') return !state.players[p].discard.some(cid => matchesFilter(state, { cardId: cid }, filter));
+      return !ownInPlay().some(x => matchesFilter(state, x, filter));
+    }
+    if (/\bhand\b/.test(b)) return state.players[p].hand.length === 0;
+    if (/\bdeck\b/.test(b)) return state.players[p].deck.length === 0;
+    if (/\bsalvage\b/.test(b)) return state.players[p].discard.length === 0;
+    if (/\b(?:in play|map|field)\b/.test(b)) return ownInPlay().length === 0;
+    return true;
+  }
+
+  // SCRAP requirement/cost availability: needs active matching cards in play.
+  let mScrap = b.match(/^\s*(?:you must\s+)?scrap\s+(\d+)\s+(.+?)\s+(?:cards?|characters?)\s+in play/);
+  if (mScrap) {
+    const need = parseInt(mScrap[1], 10);
+    const pool = ownInPlay().filter(x => !x.tapped && matchesFilter(state, x, mScrap[2]));
+    return pool.length >= need;
+  }
+
+  // "Return N ... you control to your hand" requirements.
+  let mRet = b.match(/^\s*(?:retuturn|return)\s+(\d+)\s+(.+?)\s+you control\s+to\s+your\s+hand/);
+  if (mRet) {
+    const need = parseInt(mRet[1], 10);
+    const pool = ownInPlay().filter(x => matchesFilter(state, x, mRet[2]));
+    return pool.length >= need;
+  }
+
+  // Cards played on / wearing another card.
+  if (/must be played on a card that can(?: it can)? wear/i.test(b)) return true;
+
+  // "Kill a ... you control" / "Kill a ... and ... to play this card"
+  if (/^\s*kill\b/.test(b)) {
+    const quoted = quotedFilters(b);
+    if (quoted.length) return quoted.every(q => ownInPlay().some(x => matchesFilter(state, x, q)));
+    const km = b.match(/kill\s+(?:a|an|one|\d+)?\s*(.+?)(?:\s+you control|\s+to play this card|$)/);
+    if (km) return ownInPlay().some(x => matchesFilter(state, x, km[1]));
+  }
+
+  // "Discard ... from your hand" (including counts and unique constraints).
+  let mDisc = b.match(/discard\s+(?:a|an|one|(\d+))?\s*(.*?)\s+from\s+your\s+hand/);
+  if (mDisc && /^\s*(?:discard|you must discard)\b/.test(b)) {
+    let need = mDisc[1] ? parseInt(mDisc[1], 10) : 1;
+    let filter = mDisc[2] || '';
+    if (/\bunique\b/.test(filter)) {
+      // count unique matching card names in hand
+      const seen = new Set();
+      for (const hc of handCards()) {
+        if (!filter.replace(/\bunique\b/i, '').trim() || matchesFilter(state, hc, filter.replace(/\bunique\b/i, '').trim())) {
+          const c = getCard(hc.cardId);
+          if (c) seen.add(c.name);
+        }
+      }
+      if (seen.size < need) return false;
+    } else {
+      const matches = handCards().filter(hc => !filter.trim() || matchesFilter(state, hc, filter));
+      if (matches.length < need) return false;
+    }
+    const withPlay = b.match(/with\s+"([^"]+)"\s+in play/);
+    if (withPlay && !ownInPlay().some(x => matchesFilter(state, x, withPlay[1]))) return false;
+    return true;
+  }
+
+  // "A [Human] must have been killed this turn" / "A card you control has sent another card to salvage this turn"
+  if (/must have been killed this turn/i.test(b)) {
+    const trait = quotedFilters(b)[0] || (b.match(/\[([^\]]+)\]/) || [])[1] || '';
+    const kills = (state.killedThisTurn || []);
+    return kills.some(k => {
+      const c = getCard(k.cardId) || {};
+      if (!trait) return true;
+      return matchesFilter(state, { cardId: k.cardId }, trait);
+    });
+  }
+  if (/sent another card to the salvage this turn/i.test(b)) {
+    return (state.killedThisTurn || []).some(k => k.byOwner === p || k.owner === oppOf(p) && k.byOwner === p);
+  }
+
+  // "Reveal a 100% playcost card in your hand"
+  let mRev = b.match(/reveal\s+(?:a|an)?\s*(\d+)%\s*(?:play)?cost card in your hand/);
+  if (mRev) {
+    const n = parseInt(mRev[1], 10);
+    return state.players[p].hand.some(cid => { const c = getCard(cid); return c && c.power === n; });
+  }
+
+  // "You control a card with N or more +1 JP counters"
+  let mJpc = b.match(/control a card with (\d+) or more \+1 jp counters/);
+  if (mJpc) return ownInPlay().some(x => (x.jpCounters || 0) >= parseInt(mJpc[1], 10));
+
+  // "N cards with "X" counters in play"
+  let mCnt = b.match(/(\d+)\+?\s*cards?\s+with\s+"?([a-z][a-z ]*?)"?\s+counters?\s+in play/);
+  if (mCnt) {
+    const k = counterKey(mCnt[2]);
+    const n = allCardsInPlay().filter(x => ((x.counters || {})[k] || 0) > 0).length;
+    return n >= parseInt(mCnt[1], 10);
+  }
+
+  // "N cards that have "X" somewhere in their text"
+  let mTxt = b.match(/(\d+)\s*cards?\s+that have\s+[\{"']?([^\}"'.,;]+)[\}"']?\s+somewhere in their text/);
+  if (mTxt) {
+    const needle = mTxt[2].trim().toLowerCase();
+    const n = allCardsInPlay().filter(x => {
+      const c = getCard(x.cardId) || {};
+      return String(c.effect || '').toLowerCase().includes(needle);
+    }).length;
+    return n >= parseInt(mTxt[1], 10);
+  }
+
+  // "Add this card to an existing STACK in play"
+  if (/add this card to an existing stack in play/i.test(b)) {
+    return allInsts(state).some(x => x.stacks && x.stacks.length > 0);
+  }
+
+  // "Add an X and Y card either in play, from your hand, or from your salvage to this card's STACK"
+  if (/to this card'?s stack/i.test(b)) {
+    const quoted = quotedFilters(b);
+    if (quoted.length >= 2) {
+      const hasAnywhere = q => allInsts(state).some(x => matchesFilter(state, x, q)) ||
+        state.players[p].hand.some(cid => matchesFilter(state, { cardId: cid }, q)) ||
+        state.players[p].discard.some(cid => matchesFilter(state, { cardId: cid }, q));
+      if (quoted.every(hasAnywhere)) return true;
+    }
+  }
 
   if (/\band\b/.test(b) && /\d+%/.test(b)) {
     const parts = b.split(/\s+and\s+/).filter(Boolean);
     if (parts.length > 1) return parts.every(x => evalCondBody(state, p, x, sourceInst));
   }
 
-  if ((m = b.match(/(\d+)%\s*or (?:less|fewer)/))) return power <= parseInt(m[1], 10);
-  if ((m = b.match(/(\d+)%\s*or more/))) return power >= parseInt(m[1], 10);
-  if ((m = b.match(/(?:less than|below|under|fewer than)\s*(\d+)%/))) return power < parseInt(m[1], 10);
-  if ((m = b.match(/(?:more than|over|greater than|above)\s*(\d+)%/))) return power > parseInt(m[1], 10);
-  if ((m = b.match(/(?:at|exactly)\s*(\d+)%/))) return power === parseInt(m[1], 10);
+  // "play cost of N%" / "cost N%" checks
+  if (/\bcost\b/.test(b) && /\d+%/.test(b)) {
+    const cm = b.match(/(?:play\s+)?cost(?:\s+of)?\s*(\d+)%/i);
+    if (cm) {
+      const n = parseInt(cm[1], 10);
+      const other = ownInPlay().some(x => {
+        const c = getCard(x.cardId);
+        return c && matchesFilter(state, x, b) && (c.power === n || /\bor more\b|\+/.test(b) && c.power >= n || /\bor less\b|\bor fewer\b/.test(b) && c.power <= n);
+      });
+      return other;
+    }
+  }
+
+  if (!/\bcost\b|\bplay cost\b/i.test(b)) {
+    if ((m = b.match(/(\d+)%\s*or (?:less|fewer)/))) return power <= parseInt(m[1], 10);
+    if ((m = b.match(/(\d+)%\s*or more/))) return power >= parseInt(m[1], 10);
+    if ((m = b.match(/(?:less than|below|under|fewer than)\s*(\d+)%/))) return power < parseInt(m[1], 10);
+    if ((m = b.match(/(?:more than|over|greater than|above)\s*(\d+)%/))) return power > parseInt(m[1], 10);
+    if ((m = b.match(/(?:at|exactly)\s*(\d+)%/))) return power === parseInt(m[1], 10);
+  }
   if (/\b(?:negative (?:health|heath)|below 0|less than 0)\b/.test(b)) return state.health < 0;
 
-  if ((m = b.match(/(\d+)\s*(?:or more|\+)?\s*(?:unique\s+)?cards?\s+in (?:your|the) salvage/))) return state.players[p].discard.length >= parseInt(m[1], 10);
-  if (/\bcards?\s+in (?:your|the) salvage\b/.test(b)) return state.players[p].discard.length > 0;
-  if ((m = b.match(/(\d+)\s*(?:or more|\+)?\s*cards?\s+in (?:your|the) hand/))) return state.players[p].hand.length >= parseInt(m[1], 10);
-  if ((m = b.match(/(\d+)\s*(?:or fewer|or less)\s*cards?\s+in (?:your|the) deck/))) return state.players[p].deck.length <= parseInt(m[1], 10);
+  if ((m = b.match(/(?:at\s+least\s+)?(\d+)\s*(?:or more|\+)?\s*(?:unique\s+)?(?:non-?\[[^\]]+\]\s*)?(?:[^.;]{0,60}?\s+)?cards?\s+in\s+(?:your\s+|the\s+)?salvage/))) {
+    let pool = state.players[p].discard;
+    if (/non-?\[customization\]/i.test(b)) {
+      pool = pool.filter(cid => !isCustomizationCard(getCard(cid)));
+    }
+    if (pool.length < parseInt(m[1], 10)) return false;
+    if (/including a 100% cost card/.test(b)) {
+      return pool.some(cid => { const c = getCard(cid); return c && c.power === 100; });
+    }
+    return true;
+  }
+  if ((m = b.match(/(?:have|has)\s+(\d+)[^.]*?\bin\s+(?:your\s+|the\s+)?salvage/))) return state.players[p].discard.length >= parseInt(m[1], 10);
+  if (/\b(?:any|a)\b[^.]*\bcard\b[^.]*\bin\s+(?:your\s+|the\s+)?salvage\b/.test(b)) {
+    const phrase = b.replace(/^.*?\bin\s+(?:your\s+|the\s+)?salvage\b.*$/, '');
+    return state.players[p].discard.some(cid => matchesFilter(state, { cardId: cid }, phrase));
+  }
+  if (/\bcards?\s+in\s+(?:your\s+|the\s+)?salvage\b/.test(b)) return state.players[p].discard.length > 0;
+  if ((m = b.match(/(\d+)\s*(?:or more|\+)?\s*(?:unique\s+)?cards?\s+in\s+(?:your\s+|the\s+)?hand/))) return state.players[p].hand.length >= parseInt(m[1], 10);
+  if (/\bcards?\s+in\s+(?:your\s+|the\s+)?hand\b/.test(b)) return state.players[p].hand.length > 0;
+  if ((m = b.match(/(\d+)\s*(?:or|for)?\s*(?:fewer|less)\s+cards?\s+in\s+(?:your\s+|the\s+)?deck/))) return state.players[p].deck.length <= parseInt(m[1], 10);
+  if ((m = b.match(/(\d+)\s*or\s+(?:more|fewer|less)\s+cards?\s+in\s+(?:your\s+|the\s+)?deck/))) {
+    return /fewer|less/.test(m[0]) ? state.players[p].deck.length <= parseInt(m[1], 10) : state.players[p].deck.length >= parseInt(m[1], 10);
+  }
+  if (/\bcards?\s+in\s+(?:your\s+|the\s+)?deck\b/.test(b)) return state.players[p].deck.length > 0;
+  if (/\bonly one other card on the map/i.test(b)) return allInsts(state).filter(x => x.zone !== 'wearable').length === 2;
+  if (/\bonly one other\b/.test(b) && /card/.test(b)) return allInsts(state).filter(x => x.zone !== 'wearable').length <= 2;
+  if ((m = b.match(/(\d+)\s*(?:or more\s*)?(?:non-?token\s*)?cards?\s+on the map\s+with\s+(\d+)\s+or more\s+"?(\w+)"?\s*counters?/))) {
+    const key = counterKey(m[3]);
+    const count = allInsts(state).filter(x => x.zone !== 'wearable' && ((x.counters || {})[key] || 0) >= parseInt(m[2], 10)).length;
+    return count >= parseInt(m[1], 10);
+  }
+
+  // "N <filters> cards in play" (e.g. "4 Nightmare, Child, or Spirit cards in play")
+  if ((m = b.match(/(\d+)\s*(?:or more\s*)?(?:unique\s+)?(.+?)\s+cards?\s+(?:in play|on (?:your|the) (?:map|side))/))) {
+    const poolList = allInsts(state).filter(x => x.zone !== 'wearable');
+    const count = poolList.filter(x => matchesFilter(state, x, m[2])).length;
+    if (count >= parseInt(m[1], 10)) return true;
+    return false;
+  }
+
+  if (/any (?:normal|standard) cards? in play/i.test(b) && /opponent/i.test(b)) return allInPlay(state, oppOf(p)).length > 0;
+  if (/all of your front row is full/i.test(b)) return LANES.every(z => state.players[p].slots[z]);
 
   if ((m = b.match(/(\d+)\s*(?:or more|\+)?\s*damage/))) return Math.abs(state.health) >= parseInt(m[1], 10);
 
   if (/\bthere (?:are|is) no\b/.test(b)) {
     const after = b.replace(/^.*?\bthere (?:are|is) no\b/, ' ');
-    const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
-    return !own.some(x => matchesFilter(state, x, after));
+    return !ownInPlay().some(x => matchesFilter(state, x, after));
   }
   if (/\bno cards?\b|\bnothing\b/.test(b) && /\bin play\b|\bon (?:your|the) map\b/.test(b)) {
-    return allInPlay(state, p).filter(x => x.zone !== 'wearable').length === 0;
+    return ownInPlay().length === 0;
   }
 
-  const ctrl = b.match(/(?:you (?:control|have)|control)\s+(?:a|an|one|another|\d+)?\s*([^.,;]+?)(?:\s+(?:card|character|in play|on (?:your|the) map)|$)/);
+  const ctrl = b.match(/(?:you\s+(?:must\s+)?(?:control|have)|control)\s+(?:a|an|one|another|\d+)?\s*([^.,;]+?)(?:\s+(?:card|character|in play|on (?:your|the) map)|$)/);
   if (ctrl) {
-    const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
-    return own.some(x => matchesFilter(state, x, ctrl[1]));
+    return ownInPlay().some(x => matchesFilter(state, x, ctrl[1]));
+  }
+  if ((m = b.match(/(?:a|an|any)\s+([^.;]+?)\s+cards?\s+(?:in play|on (?:your|the) (?:map|side))/))) {
+    return ownInPlay().some(x => matchesFilter(state, x, m[1]));
+  }
+  if ((m = b.match(/\bdiscard\s+(?:a|an|one)?\s*([^.;]*?)\s+from\s+your\s+hand/))) {
+    if (!state.players[p].hand.length) return false;
+    return handCards().some(x => matchesFilter(state, x, m[1]));
+  }
+  if (/\bkill\s+a\b[^.;]*\bto play this card\b/.test(b)) {
+    const quoted = quotedFilters(b);
+    if (quoted.length) {
+      const poolList = ownInPlay();
+      return quoted.every(q => poolList.some(x => matchesFilter(state, x, q)));
+    }
   }
 
   if ((m = b.match(/(\d+)\s*(?:or more|\+)?\s*counters?/))) {
@@ -2289,7 +2694,6 @@ function evalCondBody(state, p, body, sourceInst) {
   }
   return true;
 }
-
 function conditionHolds(state, p, cond, sourceInst) {
   if (!cond) return true;
   let body = String(cond).toLowerCase().trim();
@@ -2300,8 +2704,356 @@ function conditionHolds(state, p, cond, sourceInst) {
     neg = !neg;
     body = body.replace(/\b(?:do not|don't|doesn't|does not|isn't|is not|aren't|no longer|cannot|can't)\b/g, ' ');
   }
-  const r = evalCondBody(state, p, body, sourceInst);
+  let r = evalCondBody(state, p, body, sourceInst);
+  if (!r) {
+    // Requirements often offer alternatives separated by ", or", "; or", "- OR",
+    // or a sentence-level "or". Evaluate each side only when the full text failed.
+    const altParts = body.split(/(?:,|;|\s-)\s*or\s+|\s+or\s+(?=(?:you\b|any\b|a\b|an\b|\d+\b|have\b|must\b|control\b))/).map(x => x.trim()).filter(Boolean);
+    if (altParts.length > 1) r = altParts.some(part => evalCondBody(state, p, part, sourceInst));
+  }
   return neg ? !r : r;
+}
+
+function isTwoSidedCard(card) {
+  if (!card) return false;
+  const text = String(card.effect || '');
+  const norm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const sentences = text.split(/[.\n]/);
+  const selfFlip = sentences.some(s => {
+    if (/\bflip\s+this\s+card\s+over\b/i.test(s)) return true;
+    if (/\bflip\s+it\s+over\b/i.test(s) && !/\b(?:that|chosen|target|opponent'?s?|their)\s+card\b/i.test(s)) return true;
+    if (/\bflips?\s+sides\b/i.test(s) || /\bthis\s+side\b/i.test(s) ||
+        /\bother\s+side\b/i.test(s) || /\btwo[- ]sided\b/i.test(s)) return true;
+    return false;
+  });
+  if (selfFlip) return true;
+  // A card referenced by the flip text of a two-sided card is the other face.
+  const target = norm(card.name);
+  if (!target) return false;
+  for (const c of CARDS) {
+    if (!c || c.id === card.id || c.altArt) continue;
+    if (!/flips?\s+(?:this\s+card|it|this\s+side)\s+over|flips?\s+sides|\bother\s+side\b|flip\s+this\s+card\s+over/i.test(String(c.effect || ''))) continue;
+    const refs = String(c.effect || '').match(/\{[^{}]{2,90}\}/g) || [];
+    for (const r of refs) {
+      const n = norm(r);
+      if (n.length >= 3 && (n === target || target.includes(n) || n.includes(target))) return true;
+    }
+  }
+  return false;
+}
+
+function evalRequirementText(state, p, text, card, opts = {}) {
+  const rt = String(text || '').trim();
+  const low = rt.toLowerCase();
+  if (!low) return true;
+  const pl = state.players[p];
+  const oppP = oppOf(p);
+  const power = powerOf(state, p);
+  const handIds = () => pl.hand.filter((_, i) => i !== opts.handIndex);
+  const ownPlay = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
+  const allPlay = () => allInsts(state).filter(x => x.zone !== 'wearable');
+  const cardOf = x => getCard(x.cardId) || {};
+  const decodedCardText = c => String((c && c.effect) || '').replace(/\{[^}]*\}/g, ' ');
+  const handMatch = f => handIds().some(cid => matchesFilter(state, { cardId: cid }, f));
+  const handCount = f => handIds().filter(cid => matchesFilter(state, { cardId: cid }, f)).length;
+  const discardMatch = f => pl.discard.some(cid => matchesFilter(state, { cardId: cid }, f));
+  const discardCount = f => pl.discard.filter(cid => matchesFilter(state, { cardId: cid }, f)).length;
+  const ownMatch = f => ownPlay().some(x => matchesFilter(state, x, f));
+  const allMatch = f => allPlay().some(x => matchesFilter(state, x, f));
+  const ownName = sub => ownPlay().some(x => String(cardOf(x).name || '').toLowerCase().includes(String(sub).toLowerCase()));
+  const ownText = sub => ownPlay().some(x => new RegExp(sub, 'i').test(String(cardOf(x).effect || '')));
+  const allCountMatch = f => allPlay().filter(x => matchesFilter(state, x, f)).length;
+
+  // Wearing requirements are validated against the chosen host in requirementHolds.
+  if (/must be played on a card that can(?: it can)? wear/i.test(low)) return true;
+
+  // Follow Me. — control a Shadow card or reveal one from hand.
+  if (/control a .*shadow.*card or reveal one in your hand/i.test(low)) {
+    return ownMatch('"Shadow"') || handMatch('"Shadow"');
+  }
+
+  // Survival Logbook — Michael/Mike in play plus a high-cost Spirit.
+  if (/michael.*mike.*card in play/i.test(low) && /spirit/i.test(low) && /40%/.test(low)) {
+    const mk = allPlay().some(x => /michael|\bmike\b/i.test(String(cardOf(x).name || '')));
+    const sp = allPlay().some(x => matchesFilter(state, x, 'Spirit') && ((cardOf(x).power == null ? 0 : cardOf(x).power) >= 40));
+    return mk && sp;
+  }
+
+  // Fredbear (Novels) — Micheal Brooks or Novel cards totalling 100% cost.
+  if (/micheal brooks|michael brooks/i.test(low) && /novel/i.test(low)) {
+    const brooks = allPlay().some(x => /micheal brooks|michael brooks/i.test([cardOf(x).name, ...(cardOf(x).aliases || [])].join(' ')));
+    const novelTotal = ownPlay().filter(x => matchesFilter(state, x, 'Novel')).reduce((sum, x) => sum + (cardOf(x).power || 0), 0);
+    return brooks || novelTotal >= 100;
+  }
+
+  // Vengeful Spirit — 7 cards in salvage, or any Springtrap/Afton in salvage.
+  if (/^\s*\d+\s+cards?\s+in\s+(?:your\s+|the\s+)?salvage\s*;\s*or\s+any\b/i.test(low)) {
+    const m = low.match(/(\d+)\s+cards?\s+in\s+(?:your\s+|the\s+)?salvage/i);
+    const need = m ? parseInt(m[1], 10) : 7;
+    return pl.discard.length >= need || discardMatch('"Springtrap"') || discardMatch('"Afton"');
+  }
+
+  // Molten Amalgam — Freddy/Bonnie/Chica/Foxy/Fredbear in salvage OR 5 Spirits controlled.
+  if (/freddy/.test(low) && /bonnie/.test(low) && /chica/.test(low) && /foxy/.test(low) && /fredbear/.test(low) && /salvage/i.test(low)) {
+    const needed = ['"Freddy"', '"Bonnie"', '"Chica"', '"Foxy"', '"Fredbear"'];
+    if (needed.every(f => discardMatch(f))) return true;
+    const sp = low.match(/control\s+(\d+)\s+\[?spirits?\]?/i);
+    if (sp) return ownPlay().filter(x => matchesFilter(state, x, '[Spirit]')).length >= parseInt(sp[1], 10);
+    return false;
+  }
+
+  // Susie's Chica and similar "control a X or a Y on the map" requirements.
+  if (/control a ["']?susie["']? card or a \[spirit\] on the map/i.test(low)) {
+    return ownMatch('"Susie"') || ownMatch('[Spirit]');
+  }
+
+  // Nine-Tails Mangle — 3 Fox/Amalgam in play OR 3 cards with Bizarre text.
+  if (/fox/.test(low) && /amalgam/.test(low) && /bizarre/i.test(low)) {
+    const foxCount = allPlay().filter(x => matchesFilter(state, x, '[Fox]') || matchesFilter(state, x, '[Amalgam]')).length;
+    const bizCount = allPlay().filter(x => /bizarre/i.test(String(cardOf(x).effect || ''))).length;
+    return foxCount >= 3 || bizCount >= 3;
+  }
+
+  // Stack-placement requirements.
+  if (/add an? .+? and .+? card either in play, from your hand, or from your salvage to this card'?s stack/i.test(low)) {
+    const filters = quotedFilters(rt).slice(0, 2);
+    const entries = [];
+    const selfKey = antiRecursionKey(card);
+    handIds().forEach(cid => { if (antiRecursionKey(getCard(cid)) !== selfKey) entries.push({ kind: 'hand', cardId: cid }); });
+    pl.discard.forEach(cid => { if (antiRecursionKey(getCard(cid)) !== selfKey) entries.push({ kind: 'discard', cardId: cid }); });
+    ownPlay().forEach(inst => { if (antiRecursionKey(getCard(inst.cardId)) !== selfKey) entries.push({ kind: 'inst', cardId: inst.cardId, inst }); });
+    const pick = (filter, used) => entries.findIndex((e, i) => !used.has(i) && matchesFilter(state, { cardId: e.cardId }, filter));
+    if (filters.length < 2) return false;
+    const used = new Set();
+    for (const f of filters) {
+      const idx = pick(f, used);
+      if (idx < 0) return false;
+      used.add(idx);
+    }
+    return true;
+  }
+  if (/choose a character on the map add this card to it'?s stack/i.test(low)) {
+    return allPlay().some(x => {
+      const c = cardOf(x);
+      return c && c.power != null && !isCustomizationCard(c);
+    });
+  }
+  if (/add this card to an existing stack in play/i.test(low)) {
+    return allPlay().some(x => Array.isArray(x.stacks) && x.stacks.length > 0);
+  }
+  if (/use an? .+? card in your hand to create a stack with this card as the master/i.test(low)) {
+    return handIds().some(cid => {
+      const c = getCard(cid) || {};
+      return matchesFilter(state, { cardId: cid }, '"Afton" or "Trap"') ||
+        /\bAGONY\b/i.test(c.effect || '') ||
+        (analyzeCard(c).clauses || []).some(cl => cl.trigger === 'agony');
+    });
+  }
+
+  // SCRAP costs.
+  let m = low.match(/\bscrap\s+(\d+)\s+([^.]+?)(?:\s+in play)?\s*(?:\.|\bbizarre\b|$)/i);
+  if (m) {
+    const need = parseInt(m[1], 10);
+    const filter = m[2].replace(/\bin play\b/i, '').trim();
+    const pool = ownPlay().filter(x => !x.tapped && matchesFilter(state, x, filter));
+    return pool.length >= need;
+  }
+
+  // Return N matching controlled cards to hand.
+  m = low.match(/\b(?:retuturn|return)\s+(\d+)\s+(.+?)\s+you control\s+to your hand/i);
+  if (m) {
+    const need = parseInt(m[1], 10);
+    const filter = m[2];
+    const pool = ownPlay().filter(x => matchesFilter(state, x, filter) || (/two sides/i.test(filter) && isTwoSidedCard(cardOf(x))));
+    return pool.length >= need;
+  }
+
+  // Ruined Eclipse — Sun and Moon in salvage; may kill controlled cards to satisfy.
+  if (/card in your salvage/i.test(low) && /may kill cards you control/i.test(low)) {
+    const filters = quotedFilters(rt);
+    if (!filters.length) return false;
+    return filters.every(f => discardMatch(f) || ownMatch(f));
+  }
+
+  // Kill a "Gregory" and "Glamrock Freddy" (or similar multi-kill requirement).
+  if (/^\s*kill\s+a\s+"[^"]+"\s+and\s+"[^"]+"/i.test(low)) {
+    const filters = quotedFilters(rt);
+    const used = new Set();
+    for (const f of filters) {
+      const found = ownPlay().find(x => !used.has(x.uid) && matchesFilter(state, x, f));
+      if (!found) return false;
+      used.add(found.uid);
+    }
+    return filters.length > 0;
+  }
+
+  // Discard a [Child] from hand or Kill one you control (and reverse ordering).
+  if (/(discard\s+.+?from your hand\s+or\s+kill|kill\s+.+?you control\s+or\s+discard)/i.test(low)) {
+    const first = quotedFilters(rt)[0] || (low.match(/\[([^\]]+)\]/) || [])[1] || '';
+    return handMatch(first) || ownMatch(first);
+  }
+
+  // Discard from hand (with optional count / uniqueness / "with X in play").
+  m = rt.match(/\bdiscard\s+(?:a|an|one|(\d+))?\s*(.*?)\s+from\s+your\s+hand/i);
+  if (m) {
+    let need = m[1] ? parseInt(m[1], 10) : 1;
+    let filter = (m[2] || '').replace(/\bunique\b/gi, '').trim();
+    const unique = /\bunique\b/i.test(rt);
+    let ok;
+    if (unique) {
+      const names = new Set();
+      for (const cid of handIds()) {
+        if (!filter || matchesFilter(state, { cardId: cid }, filter)) names.add(cardName(cid));
+      }
+      ok = names.size >= need;
+    } else {
+      ok = !filter || handCount(filter) >= need;
+    }
+    if (!ok) return false;
+    const wm = low.match(/with\s+"([^"]+)"\s+in play/i);
+    if (wm && !allMatch(wm[1])) return false;
+    return true;
+  }
+  if (/^\s*(?:you must\s+)?discard\b/i.test(low) && /\bhand\b/.test(low)) {
+    return handIds().length > 0;
+  }
+
+  // Sacrifice / kill requirements.
+  if (/^\s*kill\b/i.test(low)) {
+    const quotes = quotedFilters(rt);
+    if (quotes.length > 1 && /\band\b/i.test(low)) {
+      const used = new Set();
+      for (const q of quotes) {
+        const found = ownPlay().find(x => !used.has(x.uid) && matchesFilter(state, x, q));
+        if (!found) return false;
+        used.add(found.uid);
+      }
+      return true;
+    }
+    if (quotes.length) return ownMatch(quotes[0]);
+    const km = low.match(/kill\s+(?:a|an|one|\d+)?\s*(.+?)(?:\s+you control|\s+to play this card|$)/);
+    return ownMatch(km ? km[1] : '');
+  }
+
+  // Kills / salvage history this turn.
+  if (/sent another card to the salvage this turn/i.test(low)) {
+    return (state.killedThisTurn || []).some(k => k.byPlayer === p);
+  }
+  if (/must have been killed this turn/i.test(low)) {
+    const trait = low.match(/\[([^\]]+)\]/) ? low.match(/\[([^\]]+)\]/)[1] : (quotedFilters(rt)[0] || '');
+    return (state.killedThisTurn || []).some(k => !trait || matchesFilter(state, { cardId: k.cardId }, trait));
+  }
+  if (/\bdamage or more\b/i.test(low) && /\beither side\b/i.test(low)) {
+    const dm = low.match(/(\d+)\s*damage/i);
+    return Math.abs(state.health) >= (dm ? parseInt(dm[1], 10) : 1);
+  }
+
+  // Power checks.
+  if (/at\s+(\d+)%\s+exactly/i.test(low)) {
+    const pm = low.match(/at\s+(\d+)%\s+exactly/i);
+    return power === parseInt(pm[1], 10);
+  }
+  if (/over\s+(\d+)%\s+power/i.test(low)) {
+    const pm = low.match(/over\s+(\d+)%\s+power/i);
+    return power > parseInt(pm[1], 10);
+  }
+  if (/you must be at\s+(\d+)%\s+or\s+(more|less)/i.test(low)) {
+    const pm = low.match(/you must be at\s+(\d+)%\s+or\s+(more|less)/i);
+    return pm[2].toLowerCase() === 'more' ? power >= parseInt(pm[1], 10) : power <= parseInt(pm[1], 10);
+  }
+
+  // Deck / hand / counter / reveal requirements.
+  if (/have\s+no\s+cards?\s+with\s+.+?\s+in\s+your\s+hand/i.test(low)) {
+    const f = low.match(/have\s+no\s+cards?\s+with\s+(.+?)\s+in\s+your\s+hand/i);
+    return !handMatch(f ? f[1] : '');
+  }
+  if (/^\s*have\s+no\s+cards?\b/i.test(low)) return handIds().length === 0;
+  m = low.match(/have\s+(\d+)\s+(?:for|or)\s+(?:fewer|less)\s+cards?\s+in\s+(?:your\s+|the\s+)?deck/i);
+  if (m) return pl.deck.length <= parseInt(m[1], 10);
+  if ((m = low.match(/reveal\s+(?:a|an)?\s*(\d+)%\s*(?:play)?cost card in your hand/i))) {
+    return pl.hand.some(cid => { const c = getCard(cid); return c && c.power === parseInt(m[1], 10); });
+  }
+  if ((m = low.match(/control a card with (\d+) or more \+1 jp counters/i))) {
+    return ownPlay().some(x => (x.jpCounters || 0) >= parseInt(m[1], 10));
+  }
+  if ((m = low.match(/(\d+)\+?\s*cards?\s+with\s+"?([a-z][a-z ]*?)"?\s+counters?\s+in play/i))) {
+    const key = counterKey(m[2]);
+    const count = allPlay().filter(x => ((x.counters || {})[key] || 0) > 0).length;
+    return count >= parseInt(m[1], 10);
+  }
+
+  // Salvage requirements.
+  if (/at least\s+(\d+)\s+cards?\s+in\s+(?:your\s+|the\s+)?salvage/i.test(low)) {
+    const sm = low.match(/at least\s+(\d+)\s+cards?\s+in\s+(?:your\s+|the\s+)?salvage/i);
+    if (pl.discard.length < parseInt(sm[1], 10)) return false;
+    if (/including a 100% cost card/i.test(low)) {
+      return pl.discard.some(cid => { const c = getCard(cid); return c && c.power === 100; });
+    }
+    return true;
+  }
+  if ((m = low.match(/(\d+)\s+or more\s+non-?\[customization\]\s+cards?\s+in\s+(?:your\s+|the\s+)?salvage/i))) {
+    return pl.discard.filter(cid => !isCustomizationCard(getCard(cid))).length >= parseInt(m[1], 10);
+  }
+  if ((m = low.match(/(\d+)\s+or more\s+cards?\s+in\s+(?:your\s+|the\s+)?salvage/i))) {
+    return pl.discard.length >= parseInt(m[1], 10);
+  }
+  m = low.match(/have\s+(\d+)\s+(.+?)\s+cards?\s+in\s+(?:your\s+|the\s+)?salvage/i);
+  if (m && !/^cards?$/i.test(m[2].trim())) {
+    return discardCount(m[2]) >= parseInt(m[1], 10);
+  }
+  m = low.match(/^\s*(\d+)\s+(.+?)\s+cards?\s+in\s+(?:your\s+|the\s+)?salvage/i);
+  if (m) {
+    const filter = m[2].trim();
+    if (/^(?:or more|cards?)$/i.test(filter)) return pl.discard.length >= parseInt(m[1], 10);
+    return discardCount(filter) >= parseInt(m[1], 10);
+  }
+  if ((m = low.match(/^\s*(\d+)\s+cards?\s+in\s+(?:your\s+|the\s+)?salvage/i))) {
+    return pl.discard.length >= parseInt(m[1], 10);
+  }
+  if (/in\s+(?:your\s+|the\s+)?salvage/i.test(low) && !/cards?\s+in\s+salvage/i.test(low)) {
+    const fm = rt.match(/^\s*(.+?)\s+in\s+(?:your\s+|the\s+)?salvage/i);
+    if (fm) return discardMatch(fm[1]);
+  }
+
+  // Control / presence requirements.
+  if ((m = low.match(/control\s+(\d+)\s+(?:or more\s+)?unique\s+(.+?)\s+cards?\s+in play/i))) {
+    const names = new Set();
+    for (const x of ownPlay()) {
+      if (matchesFilter(state, x, m[2])) names.add(cardName(x.cardId));
+    }
+    return names.size >= parseInt(m[1], 10);
+  }
+  m = low.match(/control\s+(\d+)\s+(?:or more\s+)?(.+?)(?:\s+cards?)?(?:\s+in play|\s+on the map)?\.?$/i);
+  if (m && !/^(?:a|an|one|card)\b/i.test(m[2].trim())) {
+    const need = parseInt(m[1], 10);
+    const filter = m[2].replace(/\bcards?\b/gi, '').trim();
+    if (filter) return ownPlay().filter(x => matchesFilter(state, x, filter)).length >= need;
+  }
+  if ((m = low.match(/control\s+(?:a|an|one)\s+card\s+with\s+["']([^"']+)["']\s+in\s+its?\s+name/i))) {
+    return ownName(m[1]);
+  }
+  if (/(?:control|must have)\s+(?:a|an|one)\s+(?:card\s+)?with\s+\{?bizarre\}?\s+(?:in\s+its?\s+text|somewhere in their text)/i.test(low)) {
+    return ownText('bizarre');
+  }
+  if (/\bhave\s+(?:a|an|one)\s+card\s+with\s+\{?bizarre\}?\s+in\s+its?\s+text/i.test(low)) {
+    return ownText('bizarre');
+  }
+  if ((m = low.match(/you have\s+(?:a|an|one)\s+(.+?)\s+in play/i))) {
+    return ownMatch(m[1]);
+  }
+  m = low.match(/\bcontrol\s+(?:a|an|one)?\s*(.+?)(?:\s+on the map|\s+in play)?\.?$/i);
+  if (m && !/^(?:a card|card with|cards?\b)/i.test(m[1].trim())) {
+    const filter = m[1].replace(/\bcards?\b/gi, '').trim();
+    if (filter && ownMatch(filter)) return true;
+  }
+
+  // Generic "N <filters> cards in play".
+  m = low.match(/(\d+)\s+(.+?)\s+cards?\s+in play/i);
+  if (m) {
+    return allCountMatch(m[2].replace(/\bcards?\b/gi, '').trim()) >= parseInt(m[1], 10);
+  }
+
+  return conditionHolds(state, p, rt, null);
 }
 
 function countEntities(state, p, phrase, sourceInst) {
@@ -2523,7 +3275,7 @@ function makePlayer(idx, name, isAI, deckIds) {
     hand: [],
     discard: [],
     retired: [],
-    slots: { leftHall: null, vent: null, rightHall: null, office: null },
+    slots: { leftHall: null, vent: null, rightHall: null, office: null, office2: null },
     offMap: [],
     persistent: [],
     mulliganUsed: false,
@@ -2552,6 +3304,7 @@ function createMatch(opts) {
     log: [],
     logSeq: 1,
     retrievedThisTurn: {},
+    killedThisTurn: [],
     triggerCounts: {},
     triggerDepth: 0,
     nextUid: 1,
@@ -2572,19 +3325,21 @@ function allInPlay(state, p) {
   const pl = state.players[p];
   if (!pl) return [];
   const list = [];
-  for (const z of ['leftHall', 'vent', 'rightHall', 'office']) {
+  const seen = new Set();
+  const add = (x) => { if (x && !seen.has(x.uid)) { seen.add(x.uid); list.push(x); } };
+  for (const z of ['leftHall', 'vent', 'rightHall', 'office', 'office2']) {
     if (pl.slots[z]) {
-      list.push(pl.slots[z]);
-      for (const w of (pl.slots[z].wearables || [])) list.push(w);
+      add(pl.slots[z]);
+      for (const w of (pl.slots[z].wearables || [])) add(w);
     }
   }
   for (const x of pl.offMap) {
-    list.push(x);
-    for (const w of (x.wearables || [])) list.push(w);
+    add(x);
+    for (const w of (x.wearables || [])) add(w);
   }
   for (const x of pl.persistent) {
-    list.push(x);
-    for (const w of (x.wearables || [])) list.push(w);
+    add(x);
+    for (const w of (x.wearables || [])) add(w);
   }
   return list;
 }
@@ -2631,17 +3386,21 @@ function removeInstFromPlay(state, inst) {
   if (!pl || !inst) return;
   if (inst.zone === 'wearable' && inst.hostUid) {
     const host = findInstByUid(state, inst.hostUid);
-    if (host) host.wearables = host.wearables.filter(w => w.uid !== inst.uid);
+    if (host && host.wearables) host.wearables = host.wearables.filter(w => w.uid !== inst.uid);
     return;
   }
   if (inst.zone === 'offMap') {
     pl.offMap = pl.offMap.filter(x => x.uid !== inst.uid);
   } else if (inst.zone === 'persistent') {
     pl.persistent = pl.persistent.filter(x => x.uid !== inst.uid);
-  } else if (pl.slots[inst.zone] && pl.slots[inst.zone].uid === inst.uid) {
-    pl.slots[inst.zone] = null;
-  } else {
-    for (const z of Object.keys(pl.slots)) {
+  }
+  // Clear every board slot occupied by this instance (giants span two lanes).
+  for (const z of Object.keys(pl.slots)) {
+    if (pl.slots[z] && pl.slots[z].uid === inst.uid) pl.slots[z] = null;
+  }
+  // Also clear ghost references if a giant was stored in an adjacent slot.
+  if (inst.span) {
+    for (const z of inst.span) {
       if (pl.slots[z] && pl.slots[z].uid === inst.uid) pl.slots[z] = null;
     }
   }
@@ -2732,13 +3491,330 @@ function maybePassTurn(state, p, spent) {
   if (state.phase !== 'playing' || state.winner !== null) return false;
   if (state.active !== p) return false;
   if (!spent) return false;
-  const crossed = (p === 0 && state.gauge > 0) || (p === 1 && state.gauge < 0);
-  if (crossed) {
+  // Relative power <= -10 (10% increments) means the active player overspent.
+  const activePower = p === 0 ? -state.gauge * 10 : state.gauge * 10;
+  if (activePower <= -10) {
+    state.endTurnAfterResolve = true;
     addLog(state, `Power is on ${pName(state, oppOf(p))}'s side — turn passes after the action resolves.`, 'turn');
     endTurn(state, true);
+    state.endTurnAfterResolve = false;
     return true;
   }
   return false;
+}
+
+function giantPartnerZone(state, p, zone) {
+  const pl = state.players[p];
+  if (!pl) return null;
+  if (LANES.includes(zone)) {
+    for (const z of (ADJACENT_LANES[zone] || [])) if (!pl.slots[z]) return z;
+    return null;
+  }
+  if (isOfficeZone(zone)) {
+    const other = zone === 'office' ? 'office2' : 'office';
+    return !pl.slots[other] ? other : null;
+  }
+  return null;
+}
+
+function requirementText(cl) {
+  return String(cl.text || '').split(/\.\s+(?=[A-Z])/)[0].replace(/\s+to play this card\.?$/i, '').trim();
+}
+
+function requirementHolds(state, p, card, opts = {}) {
+  if (!card) return { ok: true };
+  const a = analyzeCard(card);
+  const reqs = (a.triggers && a.triggers.requirement) || [];
+  for (const cl of reqs) {
+    const reqText = requirementText(cl);
+    const demandsWear = /must be played on a card that can(?: it can)? wear/i.test(reqText);
+    if (demandsWear) {
+      if (opts.zone !== 'attach') return { ok: false, reason: 'Choose a card to wear/host this card.' };
+      const host = opts.targetUid ? findInstByUid(state, opts.targetUid) : null;
+      if (!host || host.owner !== p) return { ok: false, reason: 'Choose one of your characters to wear this card.' };
+      const hostZoneOk = LANES.includes(host.zone) || isOfficeZone(host.zone) || host.zone === 'offMap' || host.zone === 'persistent' || host.zone === 'wearable';
+      if (!hostZoneOk) return { ok: false, reason: 'Choose a card in play to host this card.' };
+      const wearerReq = String(card.effect || '').match(/can be WORN by\s+([^.\n]+)/i);
+      if (wearerReq) {
+        const filter = wearerReq[1].replace(/\b(?:a|an|any|the)\b/gi, ' ').trim();
+        if (!matchesFilter(state, host, filter)) return { ok: false, reason: `Host must be ${filter}` };
+      }
+      const wearsReq = String(card.effect || '').match(/may WEAR\s+(?:any\s+)?(.+?)\s+(?:card\s+)?on your map/i);
+      if (wearsReq) {
+        const raw = wearsReq[1];
+        const filters = quotedFilters(raw);
+        if (filters.length) {
+          if (!filters.every(f => matchesFilter(state, host, f))) return { ok: false, reason: `Host must be ${raw}` };
+        } else if (!matchesFilter(state, host, raw)) {
+          return { ok: false, reason: `Host must be ${raw}` };
+        }
+      }
+      continue;
+    }
+    if (!evalRequirementText(state, p, reqText, card, opts)) {
+      return { ok: false, reason: reqText };
+    }
+  }
+  return { ok: true };
+}
+
+/* Auto-pay the action part of REQUIREMENT clauses (Discard / Kill / Scrap /
+   Return) after the requirement has been checked and before the card's Power
+   cost is paid, as required by the spec. */
+function payRequirementCosts(state, p, card, excludeHandIndex) {
+  if (!card) return { ok: true };
+  const a = analyzeCard(card);
+  const reqs = (a.triggers && a.triggers.requirement) || [];
+  const pl = state.players[p];
+  const ownPool = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
+  const handPick = (filter, count, unique) => {
+    const idxs = [];
+    const seen = new Set();
+    for (let i = pl.hand.length - 1; i >= 0 && idxs.length < count; i--) {
+      const cid = pl.hand[i];
+      if (filter && !matchesFilter(state, { cardId: cid }, filter)) continue;
+      if (unique) {
+        const nm = cardName(cid);
+        if (seen.has(nm)) continue;
+        seen.add(nm);
+      }
+      idxs.push(i);
+    }
+    if (idxs.length < count) return null;
+    return idxs.sort((x, y) => y - x);
+  };
+  const discardPicked = (idxs) => {
+    for (const i of idxs) {
+      const cid = pl.hand.splice(i, 1)[0];
+      pl.discard.push(cid);
+      addLog(state, `${pName(state, p)} discards ${cardName(cid)} to satisfy ${card.name}'s requirement.`, 'discard');
+    }
+  };
+  const killInst = (x) => {
+    addLog(state, `${pName(state, p)} kills ${cardName(x.cardId)} to satisfy ${card.name}'s requirement.`, 'kill');
+    destroyCard(state, x, { effect: true, byPlayer: p });
+  };
+  const returnPool = (filter) => ownPool().filter(x =>
+    matchesFilter(state, x, filter) || (/two sides/i.test(filter) && isTwoSidedCard(getCard(x.cardId))));
+
+  for (const cl of reqs) {
+    const rt = requirementText(cl);
+    const low = rt.toLowerCase();
+    // Wearing and stack placement requirements have no discard/scrap cost;
+    // stack placement is performed in placeRequirementStacks after creation.
+    if (/must be played on a card that can(?: it can)? wear/i.test(low)) continue;
+    if (/add an? .+? and .+? card either in play, from your hand, or from your salvage to this card'?s stack/i.test(low)) continue;
+    if (/choose a character on the map add this card to it'?s stack/i.test(low)) continue;
+    if (/add this card to an existing stack in play/i.test(low)) continue;
+    if (/use an? .+? card in your hand to create a stack with this card as the master/i.test(low)) continue;
+
+    // SCRAP N matching active cards in play.
+    let m = low.match(/\bscrap\s+(\d+)\s+([^.]+?)(?:\s+in play)?\s*(?:\.|\bbizarre\b|$)/i);
+    if (m) {
+      const need = parseInt(m[1], 10);
+      const filter = m[2].replace(/\bin play\b/i, '').trim();
+      const pool = ownPool().filter(x => !x.tapped && matchesFilter(state, x, filter));
+      if (pool.length < need) return { ok: false, error: `Requirement not met: ${rt}` };
+      pool.sort((x, y) => effectiveJp(state, x) - effectiveJp(state, y));
+      for (const x of pool.slice(0, need)) {
+        x.tapped = true;
+        addLog(state, `${pName(state, p)} SCRAPs ${cardName(x.cardId)} to satisfy ${card.name}'s requirement.`, 'scrap');
+        destroyCard(state, x, { scrap: true, effect: true, byPlayer: p });
+      }
+      continue;
+    }
+
+    // Return N controlled matching cards to hand.
+    m = low.match(/\b(?:retuturn|return)\s+(\d+)\s+(.+?)\s+you control\s+to your hand/i);
+    if (m) {
+      const need = parseInt(m[1], 10);
+      const pool = returnPool(m[2]);
+      if (pool.length < need) return { ok: false, error: `Requirement not met: ${rt}` };
+      pool.sort((x, y) => effectiveJp(state, x) - effectiveJp(state, y));
+      for (const x of pool.slice(0, need)) bounceInst(state, x);
+      continue;
+    }
+
+    // Ruined Eclipse — kill matching controlled cards when not already in salvage.
+    if (/card in your salvage/i.test(low) && /may kill cards you control/i.test(low)) {
+      const filters = quotedFilters(rt);
+      const used = new Set();
+      const picks = [];
+      for (const f of filters) {
+        if (pl.discard.some(cid => matchesFilter(state, { cardId: cid }, f))) continue;
+        const found = ownPool().find(x => !used.has(x.uid) && matchesFilter(state, x, f));
+        if (!found) return { ok: false, error: `Requirement not met: ${rt}` };
+        used.add(found.uid);
+        picks.push(found);
+      }
+      for (const x of picks) killInst(x);
+      continue;
+    }
+
+    // Kill a "Gregory" and "Glamrock Freddy" (multiple distinct kills).
+    if (/^\s*kill\s+a\s+"[^"]+"\s+and\s+"[^"]+"/i.test(low)) {
+      const filters = quotedFilters(rt);
+      const used = new Set();
+      const picks = [];
+      for (const f of filters) {
+        const found = ownPool().find(x => !used.has(x.uid) && matchesFilter(state, x, f));
+        if (!found) return { ok: false, error: `Requirement not met: ${rt}` };
+        used.add(found.uid);
+        picks.push(found);
+      }
+      for (const x of picks) killInst(x);
+      continue;
+    }
+
+    // Discard a ... from hand OR kill one you control.
+    if (/(discard\s+.+?from your hand\s+or\s+kill|kill\s+.+?you control\s+or\s+discard)/i.test(low)) {
+      const filter = quotedFilters(rt)[0] || (low.match(/\[([^\]]+)\]/) || [])[1] || '';
+      const idxs = handPick(filter, 1, false);
+      if (idxs) { discardPicked(idxs); continue; }
+      const found = ownPool().find(x => matchesFilter(state, x, filter));
+      if (!found) return { ok: false, error: `Requirement not met: ${rt}` };
+      killInst(found);
+      continue;
+    }
+
+    // Discard from hand (including count / unique / "with X in play").
+    m = rt.match(/\bdiscard\s+(?:a|an|one|(\d+))?\s*(.*?)\s+from\s+your\s+hand/i);
+    if (m) {
+      const need = m[1] ? parseInt(m[1], 10) : 1;
+      const filter = (m[2] || '').replace(/\bunique\b/gi, '').trim();
+      const unique = /\bunique\b/i.test(rt);
+      const idxs = handPick(filter, need, unique);
+      if (!idxs) return { ok: false, error: `Requirement not met: ${rt}` };
+      discardPicked(idxs);
+      continue;
+    }
+
+    // Kill one or more matching controlled cards.
+    if (/^\s*kill\b/i.test(low)) {
+      const quotes = quotedFilters(rt);
+      if (quotes.length > 1 && /\band\b/i.test(low)) {
+        const used = new Set();
+        const picks = [];
+        for (const q of quotes) {
+          const found = ownPool().find(x => !used.has(x.uid) && matchesFilter(state, x, q));
+          if (!found) return { ok: false, error: `Requirement not met: ${rt}` };
+          used.add(found.uid);
+          picks.push(found);
+        }
+        for (const x of picks) killInst(x);
+        continue;
+      }
+      const filter = quotes.length ? quotes[0] : ((low.match(/kill\s+(?:a|an|one|\d+)?\s*(.+?)(?:\s+you control|$)/) || [])[1] || '');
+      const found = ownPool().find(x => matchesFilter(state, x, filter));
+      if (!found) return { ok: false, error: `Requirement not met: ${rt}` };
+      killInst(found);
+      continue;
+    }
+  }
+  return { ok: true };
+}
+
+function placeRequirementStacks(state, p, card, inst) {
+  if (!card || !inst) return;
+  const a = analyzeCard(card);
+  const reqs = (a.triggers && a.triggers.requirement) || [];
+  const pl = state.players[p];
+  const ownPlay = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
+  const allPlay = () => allInsts(state).filter(x => x.zone !== 'wearable');
+  const cardOf = x => getCard(x.cardId) || {};
+  const pushEntry = (host, cid) => {
+    host.stacks = host.stacks || [];
+    host.stacks.push({ cardId: cid, name: cardName(cid) });
+  };
+  for (const cl of reqs) {
+    const rt = requirementText(cl);
+    const low = rt.toLowerCase();
+    if (/add an? .+? and .+? card either in play, from your hand, or from your salvage to this card'?s stack/i.test(low)) {
+      const filters = quotedFilters(rt).slice(0, 2);
+      const entries = [];
+      const selfKey = antiRecursionKey(card);
+      pl.hand.forEach((cid, idx) => { if (antiRecursionKey(getCard(cid)) !== selfKey) entries.push({ kind: 'hand', idx, cardId: cid }); });
+      pl.discard.forEach((cid, idx) => { if (antiRecursionKey(getCard(cid)) !== selfKey) entries.push({ kind: 'discard', idx, cardId: cid }); });
+      ownPlay().forEach(x => {
+        if (x.uid !== inst.uid && antiRecursionKey(getCard(x.cardId)) !== selfKey) entries.push({ kind: 'inst', cardId: x.cardId, inst: x });
+      });
+      const used = new Set();
+      let added = 0;
+      for (const f of filters) {
+        const ei = entries.findIndex((e, i) => !used.has(i) && matchesFilter(state, { cardId: e.cardId }, f));
+        if (ei < 0) continue;
+        used.add(ei);
+        const e = entries[ei];
+        let cid = e.cardId;
+        if (e.kind === 'hand') {
+          const idx = pl.hand.indexOf(cid);
+          if (idx >= 0) pl.hand.splice(idx, 1);
+        } else if (e.kind === 'discard') {
+          const idx = pl.discard.indexOf(cid);
+          if (idx >= 0) pl.discard.splice(idx, 1);
+        } else if (e.kind === 'inst') {
+          if (e.inst.stacks && e.inst.stacks.length) {
+            inst.stacks = (inst.stacks || []).concat(e.inst.stacks);
+            added += e.inst.stacks.length;
+          }
+          removeInstFromPlay(state, e.inst);
+        }
+        pushEntry(inst, cid);
+        added++;
+        addLog(state, `${cardName(cid)} is added to ${card.name}'s STACK.`, 'card');
+      }
+      if (added > 0) drawCards(state, p, added);
+      if (state.health < 0) healPlayer(state, p, Math.abs(state.health));
+      continue;
+    }
+    if (/choose a character on the map add this card to it'?s stack/i.test(low)) {
+      const hosts = allPlay().filter(x => {
+        const c = cardOf(x);
+        return c && c.power != null && !isCustomizationCard(c);
+      }).sort((x, y) => {
+        const ox = x.owner === p ? 1 : 0, oy = y.owner === p ? 1 : 0;
+        if (ox !== oy) return oy - ox;
+        return effectiveJp(state, y) - effectiveJp(state, x);
+      });
+      const host = hosts[0];
+      if (host) {
+        removeInstFromPlay(state, inst);
+        pushEntry(host, inst.cardId);
+        inst.zone = 'stack';
+        inst.hostUid = host.uid;
+        addLog(state, `${card.name} is added to ${cardName(host.cardId)}'s STACK.`, 'card');
+      }
+      continue;
+    }
+    if (/add this card to an existing stack in play/i.test(low)) {
+      const hosts = allPlay().filter(x => x.uid !== inst.uid && Array.isArray(x.stacks) && x.stacks.length > 0)
+        .sort((x, y) => (y.owner === p ? 1 : 0) - (x.owner === p ? 1 : 0));
+      const host = hosts[0];
+      if (host) {
+        removeInstFromPlay(state, inst);
+        pushEntry(host, inst.cardId);
+        inst.zone = 'stack';
+        inst.hostUid = host.uid;
+        addLog(state, `${card.name} is added to ${cardName(host.cardId)}'s STACK.`, 'card');
+      }
+      continue;
+    }
+    if (/use an? .+? card in your hand to create a stack with this card as the master/i.test(low)) {
+      let idx = -1;
+      for (let i = pl.hand.length - 1; i >= 0; i--) {
+        const c = getCard(pl.hand[i]) || {};
+        if (matchesFilter(state, { cardId: pl.hand[i] }, '"Afton" or "Trap"') ||
+            /\bAGONY\b/i.test(c.effect || '') ||
+            (analyzeCard(c).clauses || []).some(x => x.trigger === 'agony')) { idx = i; break; }
+      }
+      if (idx >= 0) {
+        const cid = pl.hand.splice(idx, 1)[0];
+        pushEntry(inst, cid);
+        addLog(state, `${cardName(cid)} is placed in ${card.name}'s STACK.`, 'card');
+      }
+      continue;
+    }
+  }
 }
 
 function resolvePlayZone(state, p, card, zone) {
@@ -2750,12 +3826,37 @@ function resolvePlayZone(state, p, card, zone) {
   }
   if (!allowed.includes(zone)) return { ok: false, error: `Cannot be played to ${ZONE_LABEL[zone] || zone}.` };
   if (zone === 'offMap' || zone === 'persistent') return { ok: true };
-  const slot = state.players[p].slots[zone];
-  if (slot) return { ok: false, error: `${ZONE_LABEL[zone]} is occupied.` };
+  const pl = state.players[p];
+  if (pl.slots[zone]) return { ok: false, error: `${ZONE_LABEL[zone]} is occupied.` };
+  const a = analyzeCard(card);
+  if (a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone)) && !giantPartnerZone(state, p, zone)) {
+    return { ok: false, error: 'Giant cards need two adjacent open spaces.' };
+  }
   return { ok: true };
 }
 
+function applyBizarreOnPlay(state, p, card, a) {
+  if (!card || !a || !a.keywords || !a.keywords.bizarre) return;
+  const pl = state.players[p];
+  if (!pl || !pl.hand.length) return;
+  let idx = 0;
+  let worst = Infinity;
+  for (let i = 0; i < pl.hand.length; i++) {
+    const c = getCard(pl.hand[i]);
+    const sc = (c ? (c.jp || 0) * 10 - (c.power || 0) * 0.1 : 0);
+    if (sc < worst) { worst = sc; idx = i; }
+  }
+  const cid = pl.hand.splice(idx, 1)[0];
+  pl.discard.push(cid);
+  addLog(state, `Bizarre: ${pl.name} discards ${cardName(cid)} to gain 20% Power.`, 'discard');
+  gainPower(state, p, 20, `${pl.name} Bizarre trigger`);
+}
+
 function playCard(state, p, handIndex, zone, opts = {}) {
+  return runResolutionChain(state, () => playCardInner(state, p, handIndex, zone, opts));
+}
+
+function playCardInner(state, p, handIndex, zone, opts = {}) {
   if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
   if (state.active !== p) return { ok: false, error: 'Not your turn.' };
   const pl = state.players[p];
@@ -2766,16 +3867,28 @@ function playCard(state, p, handIndex, zone, opts = {}) {
   if (card.power == null) return { ok: false, error: 'This card cannot be played normally.' };
   const allowed = allowedZones(card);
   if (allowed.includes('attach')) zone = 'attach';
+  const req = requirementHolds(state, p, card, { zone, targetUid: opts.targetUid, handIndex });
+  if (!req.ok) return { ok: false, error: `Requirement not met: ${req.reason}` };
   const check = resolvePlayZone(state, p, card, zone);
   if (!check.ok) return check;
   let host = null;
   if (zone === 'attach') {
     host = opts.targetUid ? findInstByUid(state, opts.targetUid) : null;
-    if (!host || host.owner !== p || host.zone === 'wearable') {
+    const hostZoneOk = host && (LANES.includes(host.zone) || isOfficeZone(host.zone) || host.zone === 'offMap');
+    if (!host || host.owner !== p || !hostZoneOk) {
       return { ok: false, error: 'Choose one of your characters to wear this Costume.' };
     }
   }
+  const a = analyzeCard(card);
+  const oneShot = isOneShotCustomization(card);
+  const giant = !!a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone));
+  const giantAdj = giant ? giantPartnerZone(state, p, zone) : null;
   pl.hand.splice(handIndex, 1);
+  const paidReq = payRequirementCosts(state, p, card);
+  if (!paidReq.ok) {
+    pl.hand.splice(handIndex, 0, cardId);
+    return { ok: false, error: paidReq.error || 'Requirement cost could not be paid.' };
+  }
   const inst = createInst(state, cardId, p, zone);
   if (zone === 'attach') {
     inst.zone = 'wearable';
@@ -2784,17 +3897,36 @@ function playCard(state, p, handIndex, zone, opts = {}) {
     addLog(state, `${pl.name} plays ${card.name} (Costume) on ${cardName(host.cardId)} for ${card.power}% power.`, 'card');
   } else {
     placeInst(state, p, inst, zone);
+    if (giant && giantAdj) {
+      inst.span = [zone, giantAdj];
+      pl.slots[giantAdj] = inst;
+    }
     addLog(state, `${pl.name} plays ${card.name} to ${ZONE_LABEL[zone]} for ${card.power}% power.`, 'card');
   }
+  placeRequirementStacks(state, p, card, inst);
   state.actionSpent = false;
   const cost = card.power || 0;
   if (cost > 0) spendPower(state, p, cost, `${pl.name} spends ${cost}% for ${card.name}`);
   else if (cost < 0) gainPower(state, p, -cost, `${pl.name} gains ${-cost}% from ${card.name} (negative cost)`);
+
+  // BIZARRE: optional discard from hand on play to gain +20% Power (automatic).
+  applyBizarreOnPlay(state, p, card, a);
+
   // Fire when-played triggers on the new card (and any friendly listeners)
   fireTriggers(state, p, 'whenPlayed', inst);
+
+  // One-shot Customizations resolve their passive effect, then go to Scrap.
+  if (oneShot && state.winner === null) {
+    const ops = a.ops || [];
+    if (ops.length) executeOps(state, p, ops, inst, {});
+    if (state.winner === null) {
+      removeInstFromPlay(state, inst);
+      pl.discard.push(cardId);
+      addLog(state, `${card.name} resolves and goes to ${pl.name}'s Scrap pile.`, 'card');
+    }
+  }
   if (state.winner === null) {
-    const spent = state.actionSpent && cost > 0;
-    maybePassTurn(state, p, spent);
+    maybePassTurn(state, p, state.actionSpent);
   }
   return { ok: true, inst };
 }
@@ -2808,16 +3940,44 @@ function destroyCard(state, inst, opts = {}) {
     return;
   }
   state._lastKilledCardId = inst.cardId;
+  // Outer Wearable absorbs hits/effects targeting its host first.
+  if (!opts.ignoreWearables && inst.wearables && inst.wearables.length) {
+    const outer = outerWearable(inst);
+    addLog(state, `${cardName(outer.cardId)} (outer Wearable) absorbs the hit meant for ${card.name}.`, 'anti');
+    destroyCard(state, outer, Object.assign({}, opts, { ignoreWearables: true, absorbedFor: inst.uid }));
+    return;
+  }
+  // If a host with a worn Costume is destroyed, send remaining wearables to Scrap.
+  const worn = (inst.wearables || []).slice();
   removeInstFromPlay(state, inst);
   const pl = state.players[inst.owner];
+  let wentToSalvage = false;
+  const byPlayer = opts.killer ? opts.killer.owner : (opts.byPlayer != null ? opts.byPlayer : inst.owner);
   if (card.token) {
     addLog(state, `Token ${card.name} is removed from play.`, 'kill');
-  } else if (analyzeCard(card).keywords.retired || opts.retire) {
-    pl.retired.push(inst.cardId);
-    addLog(state, `${card.name} is Retired (removed from play).`, 'kill');
   } else {
     pl.discard.push(inst.cardId);
+    wentToSalvage = true;
+    state.killedThisTurn = state.killedThisTurn || [];
+    state.killedThisTurn.push({
+      cardId: inst.cardId,
+      owner: inst.owner,
+      byPlayer,
+      turnSerial: state.turnSerial,
+    });
     addLog(state, `${card.name} goes to ${pl.name}'s Scrap pile.`, 'kill');
+  }
+  for (const w of worn) {
+    const wc = getCard(w.cardId);
+    if (wc && wc.token) {
+      addLog(state, `Token ${wc.name} (worn by ${card.name}) is removed from play.`, 'kill');
+    } else {
+      pl.discard.push(w.cardId);
+      state.killedThisTurn = state.killedThisTurn || [];
+      state.killedThisTurn.push({ cardId: w.cardId, owner: pl.idx, byPlayer, turnSerial: state.turnSerial });
+      addLog(state, `${cardName(w.cardId)} (worn by ${card.name}) goes to ${pl.name}'s Scrap pile.`, 'kill');
+      if (w.owner != null) fireTriggers(state, w.owner, 'whenKilled', w);
+    }
   }
   if (opts.byFight && opts.killer) {
     const killerCard = getCard(opts.killer.cardId);
@@ -2828,8 +3988,8 @@ function destroyCard(state, inst, opts = {}) {
       fireTriggers(state, opts.killer.owner, 'agony', opts.killer);
     }
   }
-  // Last words / death triggers
-  fireTriggers(state, inst.owner, 'whenKilled', inst);
+  // ON_KILLED only fires when the card is sent from play to Scrap (not tokens/retired/discards).
+  if (wentToSalvage) fireTriggers(state, inst.owner, 'whenKilled', inst);
 }
 
 /* ==========================================================================
@@ -2928,16 +4088,31 @@ function autoPickTarget(state, p, op, sourceInst) {
   return sourceInst || null;
 }
 
-function openZoneFor(state, p, card) {
+function openZoneFor(state, p, card, excludeZone) {
   const pl = state.players[p];
   const allowed = allowedZones(card);
+  const a = analyzeCard(card);
   if (allowed.includes('persistent')) return 'persistent';
   if (allowed.includes('attach')) {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && (LANES.includes(x.zone) || x.zone === 'office'));
+    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && x.uid && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'));
     return hosts.length ? 'attach' : null;
   }
-  for (const z of LANES) if (allowed.includes(z) && !pl.slots[z]) return z;
-  if (allowed.includes('office') && !pl.slots.office) return 'office';
+  for (const z of LANES) {
+    if (!allowed.includes(z) || pl.slots[z] || z === excludeZone) continue;
+    if (a.keywords.giant) {
+      const partner = (ADJACENT_LANES[z] || []).find(az => !pl.slots[az] && az !== excludeZone);
+      if (!partner) continue;
+    }
+    return z;
+  }
+  for (const z of OFFICE_ZONES) {
+    if (!allowed.includes(z) || pl.slots[z] || z === excludeZone) continue;
+    if (a.keywords.giant) {
+      const other = z === 'office' ? 'office2' : 'office';
+      if (pl.slots[other] || other === excludeZone) continue;
+    }
+    return z;
+  }
   if (allowed.includes('offMap')) return 'offMap';
   return null;
 }
@@ -2946,13 +4121,24 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
   const card = getCard(cardId);
   if (!card || card.power == null) return null;
   const pl = state.players[p];
-  const zone = preferredZone || openZoneFor(state, p, card);
+  let zone = preferredZone || openZoneFor(state, p, card);
   if (!zone) return null;
+  const a = analyzeCard(card);
+  if (zone !== 'attach' && zone !== 'persistent' && zone !== 'offMap') {
+    const allowed = allowedZones(card);
+    let zoneOk = allowed.includes(zone) && !pl.slots[zone];
+    if (zoneOk && a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone))) {
+      if (LANES.includes(zone)) zoneOk = !!(ADJACENT_LANES[zone] || []).find(az => !pl.slots[az]);
+      else zoneOk = !pl.slots[zone === 'office' ? 'office2' : 'office'];
+    }
+    if (!zoneOk) zone = openZoneFor(state, p, card);
+    if (!zone) return null;
+  }
   const inst = createInst(state, cardId, p, zone);
   let host = null;
   if (zone === 'attach') {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && (LANES.includes(x.zone) || x.zone === 'office'))
-      .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
+      .sort((a2, b2) => effectiveJp(state, b2) - effectiveJp(state, a2));
     host = hosts[0];
     if (!host) return null;
     inst.zone = 'wearable';
@@ -2960,14 +4146,52 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
     host.wearables.push(inst);
   } else {
     placeInst(state, p, inst, zone);
+    if (a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone))) {
+      let partner = null;
+      if (LANES.includes(zone)) {
+        partner = (ADJACENT_LANES[zone] || []).find(az => !pl.slots[az]);
+      } else {
+        const other = zone === 'office' ? 'office2' : 'office';
+        if (!pl.slots[other]) partner = other;
+      }
+      if (!partner) { removeInstFromPlay(state, inst); return null; }
+      inst.span = [zone, partner];
+      pl.slots[partner] = inst;
+    }
   }
   let cost = card.power || 0;
   if (discount) cost = Math.round(cost * (100 - Math.min(100, discount)) / 100);
   if (cost > 0) spendPower(state, p, cost, `${pl.name} plays ${card.name} (cost ${cost}%)`);
   else if (cost < 0) gainPower(state, p, -cost, `${pl.name} gains ${-cost}% from ${card.name}`);
   addLog(state, `${pl.name} plays ${card.name} to ${ZONE_LABEL[inst.zone] || 'the map'} for ${cost}% power.`, 'card');
+  applyBizarreOnPlay(state, p, card, a);
   fireTriggers(state, p, 'whenPlayed', inst);
+  // One-shot Customizations resolve and move to Scrap.
+  if (isOneShotCustomization(card) && state.winner === null) {
+    if (a.ops && a.ops.length) executeOps(state, p, a.ops, inst, {});
+    if (state.winner === null) {
+      removeInstFromPlay(state, inst);
+      pl.discard.push(cardId);
+      addLog(state, `${card.name} resolves and goes to ${pl.name}'s Scrap pile.`, 'card');
+    }
+  }
   return inst;
+}
+
+function antiRecursionKey(card) {
+  if (!card) return '';
+  return String(card.name || card.id || '').trim().toLowerCase();
+}
+
+function antiRecursionBlocked(state, p, card, sourceInst) {
+  if (!card) return true;
+  const key = antiRecursionKey(card);
+  if (sourceInst) {
+    const srcCard = getCard(sourceInst.cardId);
+    if (srcCard && antiRecursionKey(srcCard) === key) return true;
+  }
+  if (state._chainRetrieved && state._chainRetrieved[`${key}#${p}`]) return true;
+  return false;
 }
 
 function playFromZone(state, p, from, filter, discount, sourceInst) {
@@ -2977,18 +4201,25 @@ function playFromZone(state, p, from, filter, discount, sourceInst) {
   for (let i = pool.length - 1; i >= 0; i--) {
     const c = getCard(pool[i]);
     if (!c || c.power == null) continue;
+    if (from === 'salvage' && antiRecursionBlocked(state, p, c, sourceInst)) continue;
     if (filter && !matchesFilter(state, { cardId: pool[i] }, filter)) continue;
     const score = (typeof aiCardScore === 'function' ? aiCardScore(c) : (c.jp || 0) * 10) - (c.power || 0) * 0.2;
     if (score > best) { best = score; idx = i; }
   }
   if (idx < 0) return null;
   const cid = pool.splice(idx, 1)[0];
+  const card = getCard(cid);
   const inst = putCardIntoPlay(state, p, cid, discount || 0, sourceInst);
   if (!inst) {
     if (from === 'salvage') pl.discard.push(cid);
     else if (from === 'deck') pl.deck.push(cid);
     else pl.hand.push(cid);
     return null;
+  }
+  if (from === 'salvage' && card) {
+    state._chainRetrieved = state._chainRetrieved || {};
+    state._chainRetrieved[`${antiRecursionKey(card)}#${p}`] = true;
+    addLog(state, `[Anti-Recursion] ${cardName(cid)} played from salvage is locked for this chain.`, 'anti');
   }
   return inst;
 }
@@ -3000,6 +4231,42 @@ function bounceInst(state, inst) {
   removeInstFromPlay(state, inst);
   state.players[owner].hand.push(cid);
   addLog(state, `${cardName(cid)} returns to ${pName(state, owner)}'s hand.`, 'salvage');
+}
+
+function moveInstToOpenZone(state, inst) {
+  if (!inst) return null;
+  const owner = inst.owner;
+  const pl = state.players[owner];
+  const card = getCard(inst.cardId);
+  const a = analyzeCard(card);
+  if (a.keywords.giant) {
+    const avail = (z) => !pl.slots[z] || pl.slots[z] === inst;
+    let dest = null, partner = null;
+    const currentSpan = Array.isArray(inst.span) ? inst.span.slice() : null;
+    for (const z of LANES) {
+      const az = (ADJACENT_LANES[z] || []).find(x => avail(x));
+      if (!az) continue;
+      if (currentSpan && currentSpan.includes(z) && currentSpan.includes(az)) continue;
+      dest = z; partner = az; break;
+    }
+    if (!dest && avail('office') && avail('office2') &&
+        !(currentSpan && currentSpan.includes('office') && currentSpan.includes('office2'))) {
+      dest = 'office'; partner = 'office2';
+    }
+    if (!dest) return null;
+    const oldZone = inst.zone;
+    removeInstFromPlay(state, inst);
+    placeInst(state, owner, inst, dest);
+    inst.span = [dest, partner];
+    pl.slots[partner] = inst;
+    return oldZone === dest ? null : dest;
+  }
+  const oldZone = inst.zone;
+  const dest = openZoneFor(state, owner, card, oldZone);
+  if (!dest || dest === oldZone || dest === 'attach') return null;
+  removeInstFromPlay(state, inst);
+  placeInst(state, owner, inst, dest);
+  return dest;
 }
 
 function applyOp(state, p, op, sourceInst, ctx = {}) {
@@ -3174,17 +4441,17 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       break;
     }
     case 'destroySelf':
-      if (sourceInst) destroyCard(state, sourceInst, { effect: true });
+      if (sourceInst) destroyCard(state, sourceInst, { effect: true, byPlayer: p });
       break;
     case 'destroyTarget': {
       const t = targetInst();
-      if (t) destroyCard(state, t, { effect: true });
+      if (t) destroyCard(state, t, { effect: true, byPlayer: p });
       else addLog(state, `${label}: no valid target to destroy.`, 'info');
       break;
     }
     case 'destroyAll': {
       const list = scopedList(op.scope, op.filter).slice();
-      for (const x of list) { if (state.winner === null) destroyCard(state, x, { effect: true }); }
+      for (const x of list) { if (state.winner === null) destroyCard(state, x, { effect: true, byPlayer: p }); }
       break;
     }
     case 'discard': {
@@ -3289,26 +4556,35 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       break;
     case 'salvageTop': {
       if (!pl.discard.length) { addLog(state, `${pl.name}'s Scrap pile is empty.`, 'info'); break; }
-      const cid = pl.discard[pl.discard.length - 1];
-      const key = `${cid}#${p}`;
-      if (state.retrievedThisTurn[key]) {
-        addLog(state, `[Anti-Recursion] Blocked retrieval of ${cardName(cid)}: same copy already salvaged this turn.`, 'anti');
+      let foundIdx = -1;
+      for (let i = pl.discard.length - 1; i >= 0; i--) {
+        const c = getCard(pl.discard[i]);
+        if (!antiRecursionBlocked(state, p, c, sourceInst)) { foundIdx = i; break; }
+      }
+      if (foundIdx < 0) {
+        addLog(state, `[Anti-Recursion] Blocked salvage retrieval: only same-name cards remain in this chain.`, 'anti');
         break;
       }
-      state.retrievedThisTurn[key] = true;
-      pl.discard.pop();
+      const cid = pl.discard[foundIdx];
+      const c = getCard(cid);
+      const key = antiRecursionKey(c) || cid;
+      state._chainRetrieved = state._chainRetrieved || {};
+      state._chainRetrieved[`${key}#${p}`] = true;
+      pl.discard.splice(foundIdx, 1);
       pl.hand.push(cid);
       addLog(state, `${pl.name} salvages ${cardName(cid)} from Scrap to hand.`, 'salvage');
       break;
     }
     case 'returnSelf': {
       if (!sourceInst) break;
-      const key = `${sourceInst.cardId}#${sourceInst.uid}`;
-      if (state.retrievedThisTurn[key]) {
-        addLog(state, `[Anti-Recursion] Blocked self-return of ${cardName(sourceInst.cardId)}: already returned this turn.`, 'anti');
+      const scard = getCard(sourceInst.cardId);
+      const key = `${antiRecursionKey(scard) || sourceInst.cardId}#${p}`;
+      if (state._chainRetrieved && state._chainRetrieved[key]) {
+        addLog(state, `[Anti-Recursion] Blocked self-return of ${cardName(sourceInst.cardId)}: already returned in this chain.`, 'anti');
         break;
       }
-      state.retrievedThisTurn[key] = true;
+      state._chainRetrieved = state._chainRetrieved || {};
+      state._chainRetrieved[key] = true;
       const cid = sourceInst.cardId;
       const owner = sourceInst.owner;
       removeInstFromPlay(state, sourceInst);
@@ -3354,28 +4630,28 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     }
     case 'moveSelf': {
       if (!sourceInst) break;
-      const card = getCard(sourceInst.cardId);
-      const dest = openZoneFor(state, p, card);
-      if (!dest || dest === sourceInst.zone || dest === 'attach') { addLog(state, `${label}: no open space to move to.`, 'info'); break; }
-      removeInstFromPlay(state, sourceInst);
-      placeInst(state, p, sourceInst, dest);
-      addLog(state, `${card.name} moves to ${ZONE_LABEL[dest]}.`, 'card');
+      const moved = moveInstToOpenZone(state, sourceInst);
+      if (!moved) addLog(state, `${label}: no open space to move to.`, 'info');
+      else addLog(state, `${cardName(sourceInst.cardId)} moves to ${ZONE_LABEL[moved]}.`, 'card');
       break;
     }
     case 'moveTarget': {
       const t = targetInst();
       if (!t) { addLog(state, `${label}: no card to move.`, 'info'); break; }
-      const card = getCard(t.cardId);
-      const dest = openZoneFor(state, t.owner, card);
-      if (!dest || dest === t.zone || dest === 'attach') { addLog(state, `${label}: no open space to move ${card ? card.name : 'card'}.`, 'info'); break; }
-      removeInstFromPlay(state, t);
-      placeInst(state, t.owner, t, dest);
-      addLog(state, `${card ? card.name : 'Card'} moves to ${ZONE_LABEL[dest]}.`, 'card');
+      const moved = moveInstToOpenZone(state, t);
+      if (!moved) addLog(state, `${label}: no open space to move ${cardName(t.cardId)}.`, 'info');
+      else addLog(state, `${cardName(t.cardId)} moves to ${ZONE_LABEL[moved]}.`, 'card');
       break;
     }
     case 'swapCards': {
-      const cards = LANES.map(z => pl.slots[z]).filter(Boolean);
+      const zones = LANES.concat(OFFICE_ZONES);
+      const cards = zones.map(z => pl.slots[z]).filter(Boolean)
+        .filter((x, i, arr) => arr.indexOf(x) === i);
       if (cards.length < 2) { addLog(state, `${label}: need two cards on your map to switch places.`, 'info'); break; }
+      if (cards.some(x => Array.isArray(x.span) && x.span.length > 1)) {
+        addLog(state, `${label}: a Giant cannot switch places with another card.`, 'info');
+        break;
+      }
       const a = cards[0], b = cards[1];
       const za = a.zone, zb = b.zone;
       pl.slots[za] = b; b.zone = za;
@@ -3436,7 +4712,7 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     }
     case 'forcedAttack': {
       if (!sourceInst || (state._forcedDepth || 0) > 2) break;
-      if (!canAttack(state, sourceInst)) break;
+      if (!canAttack(state, sourceInst, { ignoreRetired: true })) break;
       let bestLane = LANES[0], bestVal = -1e9;
       for (const lane of LANES) {
         const pv = previewAttack(state, sourceInst, lane);
@@ -3478,6 +4754,10 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
 }
 
 function executeOps(state, p, ops, sourceInst, ctx = {}) {
+  return runResolutionChain(state, () => executeOpsInner(state, p, ops, sourceInst, ctx));
+}
+
+function executeOpsInner(state, p, ops, sourceInst, ctx = {}) {
   if (!ops || !ops.length) return 0;
   let count = 0;
   for (const rawOp of ops) {
@@ -3555,35 +4835,177 @@ function fireTriggers(state, p, triggerName, sourceInst, ctx = {}) {
 /* ==========================================================================
    FCG V3 — RULES ENGINE (part 5/5): combat, turns, mulligan, abilities
    ========================================================================== */
-function findBlocker(state, attacker, lane) {
+function attackSourceLanes(state, attacker, chosenLane) {
+  if (!attacker) return [];
+  const card = getCard(attacker.cardId);
+  const a = card ? analyzeCard(card) : null;
+  const kw = getKeywords(state, attacker);
+  const giant = (a && a.keywords.giant) || kw.giant;
+  // Worn Wearables fight from their host's lane/office space but act independently.
+  const zone = effectiveZoneOf(state, attacker) || attacker.zone;
+  if (giant) {
+    let lanes = [];
+    if (Array.isArray(attacker.span) && attacker.span.length >= 2) {
+      lanes = attacker.span.filter(z => LANES.includes(z)).slice(0, 2);
+    } else {
+      const own = state.players[attacker.owner];
+      const adj = ADJACENT_LANES[zone] || [];
+      const partner = adj.find(z => own && own.slots[z] === attacker);
+      if (partner) lanes = [zone, partner];
+      else if (LANES.includes(zone)) lanes = [zone];
+    }
+    if (lanes.length) return lanes;
+    // A Giant occupying the two Office slots chooses one lane when it attacks.
+    if (isOfficeZone(zone)) return LANES.includes(chosenLane) ? [chosenLane] : [];
+    return [];
+  }
+  if (isOfficeZone(zone)) {
+    if (LANES.includes(chosenLane)) return [chosenLane];
+    return [];
+  }
+  if (LANES.includes(zone)) return [zone];
+  return [];
+}
+
+function laneBlockerFor(state, slot) {
+  if (!slot) return null;
+  const outer = outerWearable(slot);
+  if (outer) {
+    // The outer Wearable absorbs hits first; the host and Wearable act
+    // independently, so either may block while ready.
+    if (!outer.tapped) return outer;
+    if (!slot.tapped) return slot;
+    return null;
+  }
+  return slot.tapped ? null : slot;
+}
+
+function findBlocker(state, attacker, lane, opts = {}) {
   const oppP = oppOf(attacker.owner);
   const opp = state.players[oppP];
   const kwA = getKeywords(state, attacker);
-  const laneCard = opp.slots[lane];
-  if (laneCard && !laneCard.tapped) {
-    const kwL = getKeywords(state, laneCard);
-    if (!kwA.unstoppable || kwL.defender) return { inst: laneCard, type: 'lane' };
+  const sourceLanes = attackSourceLanes(state, attacker, lane);
+
+  // 1) Straight-line opposing front-row slots (mirrored across the table).
+  for (const src of sourceLanes) {
+    const targetZone = OPPOSING_LANE[src] || src;
+    const slot = opp.slots[targetZone];
+    const blocker = laneBlockerFor(state, slot);
+    if (blocker) {
+      const kwL = getKeywords(state, blocker);
+      if (!kwA.unstoppable || kwL.defender) {
+        return { inst: blocker, type: 'lane', lane: targetZone, host: slot.uid };
+      }
+    }
   }
-  // Defender keyword = priority blocking from anywhere (even vs Unstoppable)
+
+  // 2) Defender keyword: global priority blocker anywhere on the board (overrides Unstoppable).
   const defs = allInPlay(state, oppP).filter(x =>
-    x.uid !== (laneCard && laneCard.uid) && x.zone !== 'wearable' && !x.tapped &&
-    getKeywords(state, x).defender && (LANES.includes(x.zone) || x.zone === 'office')
+    x.zone !== 'wearable' && !x.tapped &&
+    getKeywords(state, x).defender && (LANES.includes(x.zone) || isOfficeZone(x.zone))
   );
   if (defs.length) {
-    defs.sort((a, b) => effectiveJp(state, a) - effectiveJp(state, b));
-    return { inst: defs[0], type: 'defender' };
+    defs.sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+    for (const d of defs) {
+      const bInst = laneBlockerFor(state, d);
+      if (bInst) return { inst: bInst, type: 'defender', host: d.uid };
+    }
   }
+
+  // 3) Office slots: both offices are always reachable once past the front row.
   if (!kwA.unstoppable) {
-    const office = opp.slots.office;
-    if (office && !office.tapped) return { inst: office, type: 'office' };
+    let officeZones = OFFICE_ZONES.filter(z => opp.slots[z]);
+    if (opts.officeZone && officeZones.includes(opts.officeZone)) {
+      officeZones = [opts.officeZone].concat(officeZones.filter(z => z !== opts.officeZone));
+    }
+    const candidates = [];
+    for (const z of officeZones) {
+      const slot = opp.slots[z];
+      const blocker = laneBlockerFor(state, slot);
+      if (blocker) candidates.push({ inst: blocker, type: 'office', officeZone: z, host: slot.uid });
+    }
+    if (candidates.length) {
+      candidates.sort((a, b) => effectiveJp(state, b.inst) - effectiveJp(state, a.inst));
+      return candidates[0];
+    }
   }
   return null;
 }
 
-function previewAttack(state, attacker, lane) {
-  const blocker = findBlocker(state, attacker, lane);
+function targetInAttackPath(state, attacker, sourceLanes, target) {
+  if (!target) return { ok: false, reason: 'Target not found.' };
+  const oppP = oppOf(attacker.owner);
+  if (target.owner !== oppP) return { ok: false, reason: 'Target is not an opponent card.' };
+  if (target.zone !== 'wearable' && target.zone !== 'offMap' && target.zone !== 'persistent') {
+    // ignore cards hosted under wearables
+  }
+  const opp = state.players[oppP];
+  const targetZone = effectiveZoneOf(state, target) || target.zone;
+  if (LANES.includes(targetZone)) {
+    if (!sourceLanes.some(s => (OPPOSING_LANE[s] || s) === targetZone)) {
+      return { ok: false, reason: 'Target is not in the attack path.' };
+    }
+    return { ok: true };
+  }
+  if (isOfficeZone(targetZone)) {
+    // Front-row cards in the opposing lanes protect the office behind them.
+    for (const s of sourceLanes) {
+      const z = OPPOSING_LANE[s] || s;
+      const slot = opp.slots[z];
+      if (laneBlockerFor(state, slot)) return { ok: false, reason: 'Front-row card protects the Office.' };
+    }
+    return { ok: true };
+  }
+  return { ok: false, reason: 'Target is not in the attack path.' };
+}
+
+function previewAttack(state, attacker, lane, opts = {}) {
+  const sourceLanes = attackSourceLanes(state, attacker, lane);
   const jpA = effectiveJp(state, attacker);
-  if (!blocker) return { blocker: null, jpA, jpD: 0, outcome: 'direct' };
+  const card = getCard(attacker.cardId) || {};
+  const text = card.effect || '';
+  if (opts.targetUid) {
+    const t = findInstByUid(state, opts.targetUid);
+    const chk = targetInAttackPath(state, attacker, sourceLanes, t);
+    if (chk.ok && t) {
+      const kwAtk = getKeywords(state, attacker);
+      if (t.tapped) {
+        if (kwAtk.giant || (card && analyzeCard(card).keywords.giant)) {
+          const b = findBlocker(state, attacker, lane, opts);
+          if (b) {
+            const jpD = effectiveJp(state, b.inst);
+            return { blocker: b, jpA, jpD, outcome: jpA > jpD ? 'win' : jpA < jpD ? 'lose' : 'tie' };
+          }
+          return { blocker: null, jpA, jpD: 0, outcome: 'direct', pickoff: t.uid };
+        }
+        // An active Office card protects the other Office slot (unless Unstoppable).
+        const tZone = effectiveZoneOf(state, t) || t.zone;
+        if (isOfficeZone(tZone) && !kwAtk.unstoppable) {
+          const opp = state.players[oppOf(attacker.owner)];
+          const other = OFFICE_ZONES.find(z => z !== tZone);
+          const otherSlot = other ? opp.slots[other] : null;
+          const bob = laneBlockerFor(state, otherSlot);
+          if (bob) {
+            const jpD = effectiveJp(state, bob);
+            return { blocker: { inst: bob, type: 'office', officeZone: other, host: otherSlot.uid }, jpA, jpD,
+              outcome: jpA > jpD ? 'win' : jpA < jpD ? 'lose' : 'tie' };
+          }
+        }
+        return { blocker: { inst: t, type: 'pickoff' }, jpA, jpD: effectiveJp(state, t), outcome: 'pickoff' };
+      }
+      const bInst = outerWearable(t) || t;
+      const jpD = effectiveJp(state, bInst);
+      const outcome = jpA > jpD ? 'win' : jpA < jpD ? 'lose' : 'tie';
+      return { blocker: { inst: bInst, type: 'target' }, jpA, jpD, outcome };
+    }
+  }
+  if (/can only attack directly/i.test(text)) return { blocker: null, jpA, jpD: 0, outcome: 'direct' };
+  const blocker = findBlocker(state, attacker, lane, opts);
+  if (!blocker) {
+    const giant = getKeywords(state, attacker).giant || !!(card && analyzeCard(card).keywords.giant);
+    const pick = giant ? findGiantPickoff(state, attacker, sourceLanes) : null;
+    return { blocker: null, jpA, jpD: 0, outcome: 'direct', pickoff: pick ? pick.uid : undefined };
+  }
   const jpD = effectiveJp(state, blocker.inst);
   let outcome = 'tie';
   if (jpA > jpD) outcome = 'win';
@@ -3591,29 +5013,132 @@ function previewAttack(state, attacker, lane) {
   return { blocker, jpA, jpD, outcome };
 }
 
-function resolveAttack(state, attackerUid, lane) {
+function findGiantPickoff(state, attacker, sourceLanes) {
+  const oppP = oppOf(attacker.owner);
+  const opp = state.players[oppP];
+  const candidates = [];
+  for (const z of LANES.concat(OFFICE_ZONES)) {
+    const inst = opp.slots[z];
+    if (inst && inst.tapped) {
+      const chk = targetInAttackPath(state, attacker, sourceLanes, inst);
+      if (chk.ok) candidates.push(inst);
+    }
+  }
+  candidates.sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+  return candidates[0] || null;
+}
+
+function resolveAttack(state, attackerUid, lane, opts = {}) {
+  return runResolutionChain(state, () => resolveAttackInner(state, attackerUid, lane, opts));
+}
+
+function resolveAttackInner(state, attackerUid, lane, opts = {}) {
   if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
-  if (!LANES.includes(lane)) return { ok: false, error: 'Choose an opponent lane (Left Hall, Vent, or Right Hall).' };
   const attacker = findInstByUid(state, attackerUid);
   if (!attacker) return { ok: false, error: 'Attacker not found.' };
-  if (!canAttack(state, attacker)) return { ok: false, error: 'This card cannot attack right now.' };
+  const forced = (state._forcedDepth || 0) > 0 || !!opts.forced;
+  if (!canAttack(state, attacker, { ignoreRetired: forced })) return { ok: false, error: 'This card cannot attack right now.' };
+  // The lane argument always names the attacker's own source lane. Front-row
+  // cards must use their own lane; Office attackers choose one; Giants use
+  // every lane in their two-slot span.
+  const card0 = getCard(attacker.cardId);
+  const isGiant = !!(card0 && analyzeCard(card0).keywords.giant);
+  const attackerZone = effectiveZoneOf(state, attacker) || attacker.zone;
+  let sourceLane = lane;
+  if (isOfficeZone(attackerZone)) {
+    if (!LANES.includes(lane)) return { ok: false, error: 'Office attackers must choose a lane to attack down.' };
+    sourceLane = lane;
+  } else if (LANES.includes(attackerZone)) {
+    if (isGiant) {
+      const spanLanes = Array.isArray(attacker.span) && attacker.span.length ? attacker.span.filter(z => LANES.includes(z)) : [attackerZone];
+      if (LANES.includes(lane) && !spanLanes.includes(lane)) {
+        return { ok: false, error: 'Giant attackers must attack down their occupied lanes.' };
+      }
+      sourceLane = attackerZone;
+    } else {
+      if (LANES.includes(lane) && lane !== attackerZone) {
+        return { ok: false, error: 'Front-row attackers must attack straight ahead down their lane.' };
+      }
+      if (lane != null && !LANES.includes(lane) && lane !== attackerZone) {
+        return { ok: false, error: 'Invalid attack lane.' };
+      }
+      sourceLane = attackerZone;
+    }
+  }
+  const sourceLanes = attackSourceLanes(state, attacker, sourceLane);
+  if (!sourceLanes.length) return { ok: false, error: 'Choose an attack lane (Left Hall, Vent, or Right Hall).' };
   const p = attacker.owner;
   const oppP = oppOf(p);
   const aCard = getCard(attacker.cardId);
-  addLog(state, `${pName(state, p)}'s ${aCard.name} (JP ${effectiveJp(state, attacker)}) attacks ${ZONE_LABEL[lane]}!`, 'attack');
+  const pathLabel = sourceLanes.map(s => ZONE_LABEL[OPPOSING_LANE[s] || s]).join(' + ');
+  // Validate an explicit target before declaring the attack or firing triggers.
+  let targetInst = null;
+  if (opts.targetUid) {
+    targetInst = findInstByUid(state, opts.targetUid);
+    const chk = targetInAttackPath(state, attacker, sourceLanes, targetInst);
+    if (!chk.ok) return { ok: false, error: chk.reason };
+  }
+  addLog(state, `${pName(state, p)}'s ${aCard.name} (JP ${effectiveJp(state, attacker)}) attacks ${pathLabel}!`, 'attack');
 
   fireTriggers(state, p, 'whenAttacking', attacker);
   fireTriggers(state, p, 'beforeAttacking', attacker);
   if (state.winner !== null) return { ok: true };
 
-  const blockerInfo = findBlocker(state, attacker, lane);
+  const giantAtt = isGiant;
+  let blockerInfo = null;
+  let pickoff = null;
+  let giantPickoff = null;
+  if (targetInst) {
+    const t = targetInst;
+    if (giantAtt) {
+      if (t.tapped) giantPickoff = t;
+      else blockerInfo = { inst: outerWearable(t) || t, type: 'target', host: t.uid };
+    } else if (t.tapped) {
+      // An active Office card protects the other Office slot.
+      const tZone = effectiveZoneOf(state, t) || t.zone;
+      if (isOfficeZone(tZone) && !getKeywords(state, attacker).unstoppable) {
+        const other = OFFICE_ZONES.find(z => z !== tZone);
+        const otherSlot = other ? state.players[oppP].slots[other] : null;
+        const bob = laneBlockerFor(state, otherSlot);
+        if (bob) blockerInfo = { inst: bob, type: 'office', officeZone: other, host: otherSlot.uid };
+      }
+      if (!blockerInfo) pickoff = t;
+    } else {
+      blockerInfo = { inst: outerWearable(t) || t, type: 'target', host: t.uid };
+    }
+  }
+  if (!pickoff && !blockerInfo) {
+    const cardText = aCard.effect || '';
+    let found = null;
+    if (/can only attack directly/i.test(cardText)) found = null;
+    else found = findBlocker(state, attacker, sourceLane, opts);
+    if (giantAtt && found) {
+      // Any single blocker in either path stops the whole Giant attack.
+      blockerInfo = found;
+    } else if (giantAtt && opts.targetUid && giantPickoff) {
+      // A targeted deactivated card is still stopped by any active blocker.
+      blockerInfo = found;
+    } else if (found) {
+      blockerInfo = found;
+    } else if (giantAtt) {
+      const autoPick = giantPickoff || findGiantPickoff(state, attacker, sourceLanes);
+      if (autoPick) giantPickoff = autoPick;
+    }
+  }
+  if (giantAtt && blockerInfo) giantPickoff = null;
   let result = { ok: true, outcome: 'direct' };
 
-  if (blockerInfo) {
+  if (pickoff) {
+    addLog(state, `${aCard.name} strikes deactivated ${cardName(pickoff.cardId)} directly!`, 'fight');
+    destroyCard(state, pickoff, { byFight: true, killer: attacker });
+    result = { ok: true, outcome: 'pickoff', target: pickoff.cardId };
+  } else if (blockerInfo) {
     const blocker = blockerInfo.inst;
     const bCard = getCard(blocker.cardId);
     const typeText = blockerInfo.type === 'office' ? 'steps in from the Office to block'
-      : blockerInfo.type === 'defender' ? 'blocks from anywhere (Defender)' : 'blocks in the lane';
+      : blockerInfo.type === 'defender' ? 'blocks from anywhere (Defender)'
+      : blockerInfo.type === 'target' ? 'is targeted in the attack path'
+      : 'blocks in the lane';
     addLog(state, `${pName(state, oppP)}'s ${bCard.name} ${typeText}.`, 'fight');
     fireTriggers(state, oppP, 'whenBlocking', blocker);
     fireTriggers(state, p, 'whenFighting', attacker);
@@ -3637,9 +5162,20 @@ function resolveAttack(state, attackerUid, lane) {
       result = { ok: true, outcome: 'tie', jpA, jpD };
     }
   } else {
-    addLog(state, `Unblocked attack! Direct hit on ${pName(state, oppP)}.`, 'damage');
-    damagePlayer(state, oppP, 1);
-    result = { ok: true, outcome: 'direct' };
+    const jpA = effectiveJp(state, attacker);
+    if (/can't attack directly/i.test(aCard.effect || '') && !/can only attack directly/i.test(aCard.effect || '')) {
+      addLog(state, `${aCard.name} cannot attack directly — no damage dealt.`, 'info');
+      result = { ok: true, outcome: 'blocked-direct', jpA };
+    } else {
+      addLog(state, `Unblocked attack! Direct hit on ${pName(state, oppP)} for ${jpA} damage.`, 'damage');
+      if (jpA > 0) damagePlayer(state, oppP, jpA);
+      result = { ok: true, outcome: 'direct', jpA };
+      if (giantAtt && giantPickoff && state.winner === null) {
+        addLog(state, `${aCard.name} also strikes deactivated ${cardName(giantPickoff.cardId)} in its path!`, 'fight');
+        destroyCard(state, giantPickoff, { byFight: true, killer: attacker });
+        result.pickoff = giantPickoff.cardId;
+      }
+    }
   }
 
   if (state.winner === null && findInstByUid(state, attacker.uid)) {
@@ -3647,10 +5183,15 @@ function resolveAttack(state, attackerUid, lane) {
     addLog(state, `${aCard.name} deactivates after attacking.`, 'tap');
     fireTriggers(state, p, 'afterAttacking', attacker);
   }
+  if (state.winner === null) maybePassTurn(state, p, state.actionSpent);
   return result;
 }
 
 function beginTurn(state) {
+  return runResolutionChain(state, () => beginTurnInner(state));
+}
+
+function beginTurnInner(state) {
   if (state.winner !== null) return;
   const p = state.active;
   state.turnSerial++;
@@ -3658,20 +5199,29 @@ function beginTurn(state) {
   state.round = Math.ceil(state.turnSerial / 2);
   state.phase = 'start';
   state.retrievedThisTurn = {};
+  state.killedThisTurn = [];
   state.triggerCounts = {};
   state.triggerDepth = 0;
   state.actionSpent = false;
   addLog(state, `=== Turn ${state.turn}: ${pName(state, p)} ===`, 'turn');
 
-  // Start Phase: mandatory draw (deck-out if empty), then ready cards, then start triggers
-  drawCards(state, p, 1);
-  if (state.winner !== null) return;
+  // Start Phase: mandatory draw (P1 skips their Turn 1 draw), then ready cards, then start triggers
+  if (!(state.turn === 1 && p === 0)) {
+    drawCards(state, p, 1);
+    if (state.winner !== null) return;
+  } else {
+    addLog(state, `${pName(state, p)} skips the Turn 1 draw.`, 'turn');
+  }
 
   const own = allInPlay(state, p);
   let readied = 0;
   for (const inst of own) {
-    if (inst.tapped) readied++;
-    inst.tapped = false;
+    const skipReady = !!(inst.flags && inst.flags.skipReady);
+    if (inst.flags) inst.flags.skipReady = false;
+    if (!skipReady) {
+      if (inst.tapped) readied++;
+      inst.tapped = false;
+    }
     inst.tempJp = 0;
     if (inst.flags) {
       inst.flags.grantedAggressive = false;
@@ -3694,6 +5244,10 @@ function beginTurn(state) {
 }
 
 function endTurn(state, forced = false) {
+  return runResolutionChain(state, () => endTurnInner(state, forced));
+}
+
+function endTurnInner(state, forced = false) {
   if (state.phase !== 'playing' || state.winner !== null) return;
   const p = state.active;
   addLog(state, `${pName(state, p)} ends turn${forced ? ' (forced by Power gauge)' : ''}.`, 'turn');
@@ -3710,6 +5264,7 @@ function endTurn(state, forced = false) {
     }
   }
   if (state.winner !== null) return;
+  state.endTurnAfterResolve = false;
   state.active = oppOf(p);
   beginTurn(state);
 }
@@ -3739,7 +5294,8 @@ function mulligan(state, p, doMulligan) {
 }
 
 function clauseUseKey(state, cl) {
-  return cl.either ? 'r' + state.round : 't' + state.turnSerial;
+  const base = cl.either ? 'r' + state.round : 't' + state.turnSerial;
+  return base + ':' + (cl._idx != null ? cl._idx : 0);
 }
 
 function abilityUsesLeft(state, inst, cl) {
@@ -3779,6 +5335,10 @@ function opsNeedTarget(ops) {
 }
 
 function activateAbility(state, p, uid, clauseIdx, opts = {}) {
+  return runResolutionChain(state, () => activateAbilityInner(state, p, uid, clauseIdx, opts));
+}
+
+function activateAbilityInner(state, p, uid, clauseIdx, opts = {}) {
   if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
   if (state.active !== p) return { ok: false, error: 'Not your turn.' };
   const inst = findInstByUid(state, uid);
@@ -3789,7 +5349,9 @@ function activateAbility(state, p, uid, clauseIdx, opts = {}) {
   const cl = a.clauses[clauseIdx];
   if (!cl || cl.trigger !== 'opt') return { ok: false, error: 'No such activated ability.' };
   if (abilityUsesLeft(state, inst, cl) <= 0) return { ok: false, error: 'Ability already used this turn.' };
-  if (inst.tapped && !cl.scrap && /\bdeactivate this card\b/i.test(cl.text)) return { ok: false, error: 'Card is deactivated.' };
+  if (inst.tapped && (cl.scrap || /\bdeactivate this card\b/i.test(cl.text))) {
+    return { ok: false, error: cl.scrap ? 'Card is deactivated and cannot be Scrapped.' : 'Card is deactivated.' };
+  }
 
   // Auto-select a target deterministically when the clause needs one.
   let targetUid = opts.targetUid || null;
@@ -3815,6 +5377,7 @@ function activateAbility(state, p, uid, clauseIdx, opts = {}) {
   addLog(state, `[Ability] ${card.name} — ${cl.label}: ${cl.text}`, 'trigger');
   executeOps(state, p, cl.ops, inst, { targetUid });
   if (cl.scrap) {
+    inst.tapped = true;
     addLog(state, `Scrap: ${card.name} deactivates and is destroyed as a cost.`, 'scrap');
     destroyCard(state, inst, { scrap: true });
   }
@@ -3868,18 +5431,23 @@ function aiChooseZone(state, p, card, allowed) {
   const pl = state.players[p];
   const opp = state.players[oppOf(p)];
   if (allowed.includes('attach')) {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && (LANES.includes(x.zone) || x.zone === 'office'))
+    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
       .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
     if (!hosts.length) return null;
     return { zone: 'attach', targetUid: hosts[0].uid };
   }
   if (allowed.includes('persistent')) return { zone: 'persistent' };
+  const kwA = analyzeCard(card).keywords;
   const lanes = allowed.filter(z => LANES.includes(z) && !pl.slots[z]);
   if (lanes.length) {
-    const kw = analyzeCard(card).keywords;
     let best = null, bestScore = -999;
     for (const z of lanes) {
-      const oppCard = opp.slots[z];
+      if (kwA.giant) {
+        const partner = (ADJACENT_LANES[z] || []).find(az => !pl.slots[az]);
+        if (!partner) continue;
+      }
+      const facing = OPPOSING_LANE[z] || z;
+      const oppCard = opp.slots[facing];
       let score = 0;
       if (!oppCard) score = 12;
       else if (oppCard.tapped) score = 10;
@@ -3887,14 +5455,28 @@ function aiChooseZone(state, p, card, allowed) {
         const diff = (card.jp || 0) - effectiveJp(state, oppCard);
         score = diff > 0 ? 8 + diff : diff === 0 ? 2 : -6;
       }
-      if (opp.slots.office && !opp.slots.office.tapped && !kw.unstoppable) score -= 1;
+      if (!kwA.unstoppable && OFFICE_ZONES.some(o => opp.slots[o] && !opp.slots[o].tapped)) score -= 1;
       if (score > bestScore) { bestScore = score; best = z; }
     }
     if (best) return { zone: best };
   }
-  if (allowed.includes('office') && !pl.slots.office) return { zone: 'office' };
+  for (const z of OFFICE_ZONES) {
+    if (allowed.includes(z) && !pl.slots[z]) return { zone: z };
+  }
   if (allowed.includes('offMap')) return { zone: 'offMap' };
   return null;
+}
+
+function aiAttackLanes(state, atk) {
+  if (!atk) return [];
+  const card = getCard(atk.cardId);
+  const a = card ? analyzeCard(card) : null;
+  if ((a && a.keywords.giant) || getKeywords(state, atk).giant) {
+    if (Array.isArray(atk.span) && atk.span.length) return [atk.span[0]];
+    return LANES.includes(atk.zone) ? [atk.zone] : [];
+  }
+  if (isOfficeZone(atk.zone)) return LANES.slice();
+  return LANES.includes(atk.zone) ? [atk.zone] : [];
 }
 
 function aiCardScore(card) {
@@ -3995,18 +5577,20 @@ function aiStep(state) {
 
   // 3) Attacks
   const attackers = allInPlay(state, p)
-    .filter(x => LANES.includes(x.zone) && canAttack(state, x))
+    .filter(x => (LANES.includes(x.zone) || isOfficeZone(x.zone)) && canAttack(state, x))
     .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
   for (const atk of attackers) {
     if (state.winner !== null) return { done: true, action: 'gameover' };
     if (!canAttack(state, atk)) continue;
     let bestLane = null, bestVal = -999;
-    for (const lane of LANES) {
-      const pv = previewAttack(state, atk, lane);
+    for (const lane of aiAttackLanes(state, atk)) {
+      let pv;
+      try { pv = previewAttack(state, atk, lane); } catch (e) { continue; }
       let val = -100;
       if (pv.outcome === 'direct') val = 100 + pv.jpA * 2;
       else if (pv.outcome === 'win') val = 60 + pv.jpD * 8;
       else if (pv.outcome === 'tie') val = pv.jpD === 0 ? 5 : -20;
+      else if (pv.outcome === 'pickoff') val = 45 + pv.jpD;
       if (val > bestVal) { bestVal = val; bestLane = lane; }
     }
     if (bestLane && bestVal > 0) {
@@ -4024,16 +5608,16 @@ function aiStep(state) {
 }
 
 const FCGEngine = {
-  LANES, ZONE_LABEL, ZONE_ORDER,
+  LANES, ZONE_LABEL, ZONE_ORDER, OFFICE_ZONES, OPPOSING_LANE, ADJACENT_LANES,
   initCards, getCard, tokenCardByName, cardName, cardGroupKey, creditCost,
   analyzeCard, allowedZones, effectiveJp, getKeywords, canAttack, keywordTags, describeCardType,
-  counterKey, counterLabel, validateDeck,
+  counterKey, counterLabel, validateDeck, isOfficeZone, outerWearable, effectiveZoneOf, costTier, cardAliases, cardTraits,
   createMatch, allInPlay, allInsts, findInstByUid, drawCards, gainPower, spendPower, healPlayer, damagePlayer,
   concede,
   playCard, destroyCard, resolveAttack, previewAttack, findBlocker, beginTurn, endTurn, mulligan,
   activateAbility, abilityUsesLeft, getValidTargets,
-  parseOps, applyOp, executeOps, fireTriggers, autoResolveText, conditionHolds,
-  aiMulliganDecision, aiStep,
+  parseOps, applyOp, executeOps, fireTriggers, autoResolveText, conditionHolds, requirementHolds, evalRequirementText, requirementText,
+  aiMulliganDecision, aiStep, aiAttackLanes,
   fmtSigned, fmtPct, gaugePct, pName, oppOf,
 };
 root.FCGEngine = FCGEngine;
@@ -4320,6 +5904,8 @@ function instMiniHtml(inst, opts = {}) {
   const cls = ['mini-card'];
   if (opts.small) cls.push('small');
   if (inst.tapped) cls.push('tapped');
+  cls.push('tier-' + E.costTier(card.power));
+  if (inst.span && inst.span.length > 1) cls.push('giant');
   if (inst.owner === 1) cls.push('opp-token');
   if (opts.targetable) cls.push('targetable');
   if (opts.selected) cls.push('selected');
@@ -4355,24 +5941,107 @@ function selectionContext() {
   return ctx;
 }
 
+function slotHasReadyBlocker(slot) {
+  if (!slot) return false;
+  const outer = E.outerWearable(slot);
+  if (outer) return !outer.tapped || !slot.tapped;
+  return !slot.tapped;
+}
+
+function attackerIsGiant(inst) {
+  if (!inst) return false;
+  const card = E.getCard(inst.cardId);
+  return !!(card && E.analyzeCard(card).keywords.giant);
+}
+
+function attackerLanes(inst) {
+  if (!inst) return [];
+  if (attackerIsGiant(inst)) {
+    if (Array.isArray(inst.span) && inst.span.length) {
+      const ls = inst.span.filter(z => E.LANES.includes(z));
+      if (ls.length) return ls;
+    }
+    const own = state && state.players[inst.owner];
+    if (own) {
+      const ls = E.LANES.filter(z => own.slots[z] === inst);
+      if (ls.length) return ls;
+    }
+    return [];
+  }
+  const zone = E.effectiveZoneOf ? E.effectiveZoneOf(state, inst) : inst.zone;
+  return E.LANES.includes(zone) ? [zone] : [];
+}
+
+/* Returns the source lane the engine should be given for an attack clicked on
+   `zone` (the opponent's zone), or null when that zone is not in the attack
+   path. Handles mirrored front rows, office attackers choosing a lane, and
+   Giant two-lane paths. */
+function attackTargetFor(attacker, p, zone, inst) {
+  if (!attacker || !state || p === state.active) return null;
+  if (zone === 'offMap' || zone === 'persistent') return null;
+  const opp = state.players[p];
+  const atkZone = E.effectiveZoneOf ? E.effectiveZoneOf(state, attacker) : attacker.zone;
+  const officeAtk = E.isOfficeZone(atkZone);
+  const myLanes = attackerLanes(attacker);
+  if (E.LANES.includes(zone)) {
+    if (officeAtk) {
+      const src = E.OPPOSING_LANE[zone] || zone;
+      return { sourceLane: src, targetUid: inst ? inst.uid : null };
+    }
+    const src = myLanes.find(s => (E.OPPOSING_LANE[s] || s) === zone);
+    if (!src) return null;
+    return { sourceLane: attackerIsGiant(attacker) ? atkZone : src, targetUid: inst ? inst.uid : null };
+  }
+  if (E.isOfficeZone(zone)) {
+    const candidateLanes = officeAtk ? E.LANES : myLanes;
+    const open = candidateLanes.filter(s => {
+      const oz = E.OPPOSING_LANE[s] || s;
+      return !slotHasReadyBlocker(opp.slots[oz]);
+    });
+    if (!open.length) return null;
+    const srcLane = officeAtk ? open[0] : (attackerIsGiant(attacker) ? atkZone : open[0]);
+    return { sourceLane: srcLane, targetUid: inst ? inst.uid : null };
+  }
+  return null;
+}
+
+function attackHintText(pv) {
+  if (!pv) return '';
+  if (pv.outcome === 'pickoff') {
+    const bn = pv.blocker && pv.blocker.inst ? E.cardName(pv.blocker.inst.cardId) : 'card';
+    return `PICKOFF ${bn}`;
+  }
+  if (pv.outcome === 'direct') {
+    let h = `DIRECT HIT → ${pv.jpA} DMG`;
+    if (pv.pickoff) h += ' + PICKOFF';
+    return h;
+  }
+  const bn = pv.blocker && pv.blocker.inst ? E.cardName(pv.blocker.inst.cardId) : '?';
+  const word = pv.outcome === 'win' ? 'WIN' : pv.outcome === 'lose' ? 'LOSE' : 'TIE (both)';
+  return `${word} vs ${bn} · ${pv.jpA} vs ${pv.jpD} JP`;
+}
+
 function slotHtml(p, zone, ctx, attacker) {
   const pl = state.players[p];
   let targetable = false;
   let hint = '';
   let attackCls = '';
   let inner = '';
-  const letter = zone === 'leftHall' ? 'L' : zone === 'vent' ? 'V' : zone === 'rightHall' ? 'R' : 'O';
+  const letter = zone === 'leftHall' ? 'L' : zone === 'vent' ? 'V' : zone === 'rightHall' ? 'R'
+    : zone === 'office' ? 'O1' : zone === 'office2' ? 'O2' : 'M';
+
+  const inst = (zone === 'offMap' || zone === 'persistent') ? null : pl.slots[zone];
 
   if (zone === 'offMap') {
     if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('offMap')) targetable = true;
+    if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach')) targetable = true;
     const list = pl.offMap || [];
     inner = `<div class="zone-list">${list.map(x => instMiniHtml(x, {
       small: true,
-      targetable: ctx.targetUids.has(x.uid),
+      targetable: ctx.targetUids.has(x.uid) || !!(ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach')),
       selected: !!(ui.inspect && ui.inspect.uid === x.uid),
     })).join('') || '<span class="zone-empty">EMPTY</span>'}</div>`;
   } else {
-    const inst = pl.slots[zone];
     if (ctx.handCard && p === ctx.handOwner) {
       if (ctx.handAllowed.includes('attach')) {
         if (inst) targetable = true;
@@ -4380,15 +6049,14 @@ function slotHtml(p, zone, ctx, attacker) {
         targetable = true;
       }
     }
-    if (attacker && isHumanTurn() && p !== state.active && E.LANES.includes(zone)) {
-      targetable = true;
-      attackCls = 'attack-target';
-      const pv = E.previewAttack(state, attacker, zone);
-      if (pv.outcome === 'direct') hint = 'DIRECT HIT → -1 HP';
-      else {
-        const bn = pv.blocker && pv.blocker.inst ? E.cardName(pv.blocker.inst.cardId) : '?';
-        const word = pv.outcome === 'win' ? 'WIN' : pv.outcome === 'lose' ? 'LOSE' : 'TIE (both)';
-        hint = `${word} vs ${bn} · ${pv.jpA} vs ${pv.jpD} JP`;
+    if (attacker && isHumanTurn() && p !== state.active) {
+      const atkInfo = attackTargetFor(attacker, p, zone, inst);
+      if (atkInfo) {
+        targetable = true;
+        attackCls = 'attack-target';
+        const pv = E.previewAttack(state, attacker, atkInfo.sourceLane,
+          atkInfo.targetUid ? { targetUid: atkInfo.targetUid } : {});
+        hint = attackHintText(pv);
       }
     }
     inner = inst ? instMiniHtml(inst, {
@@ -4441,8 +6109,7 @@ function pilesHtml(p, ctx) {
   return `<div class="corner-piles">
     <div class="pile-stack">
       <button class="stack-btn pile-btn pile-deck" type="button" data-pile="deck" data-owner="${p}" title="View Deck (${pl.deck.length})"><b>${pl.deck.length}</b>DECK</button>
-      <button class="stack-btn pile-btn pile-discard" type="button" data-pile="discard" data-owner="${p}" title="View Scrap / Discard (${pl.discard.length})"><b>${pl.discard.length}</b>SCRAP</button>
-      <button class="stack-btn pile-btn pile-retired" type="button" data-pile="retired" data-owner="${p}" title="View Retired pile (${pl.retired.length})"><b>${pl.retired.length}</b>RETIRED</button>
+      <button class="stack-btn pile-btn pile-discard" type="button" data-pile="discard" data-owner="${p}" title="View Scrap / Salvage (${pl.discard.length})"><b>${pl.discard.length}</b>SCRAP</button>
     </div>
     <div class="persistent-zone ${persTarget ? 'targetable' : ''}" data-zone="persistent" data-owner="${p}" title="Customizations / Persistent cards">
       <div class="zone-label">CUSTOMIZATIONS (${pl.persistent.length})</div>
@@ -4464,7 +6131,7 @@ function sideHtml(p, ctx, attacker) {
   const pl = state.players[p];
   const isActive = state.phase === 'playing' && state.active === p;
   const innerOrder = p === 0 ? ['leftHall', 'vent', 'rightHall'] : ['rightHall', 'vent', 'leftHall'];
-  const outerOrder = p === 0 ? ['offMap', 'office'] : ['office', 'offMap'];
+  const outerOrder = p === 0 ? ['offMap', 'office', 'office2'] : ['office2', 'office', 'offMap'];
   const innerRow = `<div class="lane-row inner">${innerOrder.map(z => slotHtml(p, z, ctx, attacker)).join('')}</div>`;
   const outerRow = `<div class="lane-row outer">${outerOrder.map(z => slotHtml(p, z, ctx, attacker)).join('')}</div>`;
   const lanes = `<div class="lanes-area">${p === 0 ? innerRow + outerRow : outerRow + innerRow}</div>`;
@@ -4573,12 +6240,12 @@ function handCardHtml(cardId, index, selected, disabled, small, inspected) {
   const card = E.getCard(cardId);
   if (!card) return '';
   const tags = E.keywordTags(card).slice(0, 4);
-  const cls = ['hand-card'];
+  const cls = ['hand-card', 'tier-' + E.costTier(card.power)];
   if (selected) cls.push('selected');
   else if (inspected) cls.push('inspecting');
   if (disabled) cls.push('disabled');
   if (small) cls.push('small');
-  return `<div class="${cls.join(' ')}" data-hand-index="${index}" draggable="${disabled ? 'false' : 'true'}" title="${esc(card.name)}" aria-label="${esc(card.name)}">
+  return `<div class="${cls.join(' ')}" data-hand-index="${index}" data-cost-tier="${esc(E.costTier(card.power))}" draggable="${disabled ? 'false' : 'true'}" title="${esc(card.name)}" aria-label="${esc(card.name)}">
     ${cardArtHtml(card)}
     <div class="hand-name-label">${esc(card.name)}</div>
     ${tags.length ? `<div class="hand-kw">${tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
@@ -4698,6 +6365,9 @@ function renderInspector() {
     }
     if (inst.jpCounters) counterChips.push(`<span class="pill">JP ${inst.jpCounters > 0 ? '+' : ''}${inst.jpCounters}</span>`);
     if (wearNames.length) counterChips.push(`<span class="pill teal">Wearables ×${wearNames.length}</span>`);
+    for (const w of (inst.wearables || [])) {
+      counterChips.push(`<button class="pill teal" type="button" data-inspect-uid="${esc(w.uid)}" title="Inspect ${esc(E.cardName(w.cardId))}">${esc(E.cardName(w.cardId))}</button>`);
+    }
     if (stackNames.length) counterChips.push(`<span class="pill crimson">Stacks ×${stackNames.length}</span>`);
   }
 
@@ -4715,7 +6385,7 @@ function renderInspector() {
         ${card.design ? `<span class="pill">${esc(card.design)}</span>` : ''}
       </div>
       <div class="insp-chips">
-        <div class="chip"><span>POWER</span><b>${esc(powerText(card))}</b></div>
+        <div class="chip tier-${esc(E.costTier(card.power))}"><span>POWER</span><b>${esc(powerText(card))}</b></div>
         <div class="chip"><span>JP</span><b>${live ? live.jp : esc(jpText(card))}</b>${live && live.jp !== live.base ? `<small>base ${live.base}</small>` : ''}</div>
         <div class="chip"><span>CREDIT</span><b>${E.creditCost(card)}</b></div>
       </div>
@@ -4728,12 +6398,22 @@ function renderInspector() {
 
   if (inst) {
     const ctl = state.players[inst.owner];
+    const host = inst.hostUid ? E.findInstByUid(state, inst.hostUid) : null;
+    const spanTxt = inst.span && inst.span.length ? inst.span.map(z => E.ZONE_LABEL[z] || z).join(' + ') : '';
+    const zoneTxt = inst.zone === 'wearable' && host
+      ? `Wearable on ${E.cardName(host.cardId)}`
+      : (E.ZONE_LABEL[inst.zone] || inst.zone);
+    const kw = E.getKeywords(state, inst);
+    const kwList = Object.keys(kw).filter(k => kw[k]).map(k => k.charAt(0).toUpperCase() + k.slice(1));
     html += `<div class="insp-section"><h3>LIVE STATE</h3>
       <div class="insp-live">
         <div class="row"><span>Controller</span><span>${esc(ctl ? ctl.name : '?')}</span></div>
-        <div class="row"><span>Zone</span><span>${esc(E.ZONE_LABEL[inst.zone] || inst.zone)}</span></div>
+        <div class="row"><span>Zone</span><span>${esc(zoneTxt)}</span></div>
+        ${spanTxt ? `<div class="row"><span>Giant Span</span><span>${esc(spanTxt)}</span></div>` : ''}
+        ${host ? `<div class="row"><span>Host</span><span>${esc(E.cardName(host.cardId))}</span></div>` : ''}
         <div class="row"><span>Status</span><span>${esc(live.status)}</span></div>
         <div class="row"><span>Effective JP</span><span>${live.jp}</span></div>
+        <div class="row"><span>Keywords</span><span>${esc(kwList.join(', ') || 'None')}</span></div>
         <div class="row"><span>JP counters</span><span>${inst.jpCounters > 0 ? '+' : ''}${inst.jpCounters || 0}</span></div>
         <div class="row"><span>Counters</span><span>${esc(cEntries.join(', ') || 'None')}</span></div>
         <div class="row"><span>Wearables</span><span>${esc(wearNames.join(', ') || 'None')}</span></div>
@@ -4773,8 +6453,14 @@ function renderInspector() {
   if (inst && ownActive) {
     if (E.canAttack(state, inst)) {
       const atkMode = ui.sel && ui.sel.type === 'attacker' && ui.sel.uid === inst.uid;
-      actionsHtml += `<button class="btn ${atkMode ? 'danger' : 'primary'} ability-btn" type="button" data-attack="${esc(inst.uid)}">${atkMode ? '✕ Cancel Attack' : '⚔ Declare Attack (choose opponent lane)'}</button>`;
-    } else if (E.LANES.includes(inst.zone) && !inst.tapped) {
+      const attackZone = E.effectiveZoneOf(state, inst) || inst.zone;
+      const atkLabel = E.isOfficeZone(attackZone)
+        ? '⚔ Declare Attack (choose a lane)'
+        : attackerIsGiant(inst)
+          ? '⚔ Declare Attack (two-lane path)'
+          : '⚔ Declare Attack (choose target in path)';
+      actionsHtml += `<button class="btn ${atkMode ? 'danger' : 'primary'} ability-btn" type="button" data-attack="${esc(inst.uid)}">${atkMode ? '✕ Cancel Attack' : atkLabel}</button>`;
+    } else if ((E.LANES.includes(E.effectiveZoneOf(state, inst) || inst.zone) || E.isOfficeZone(E.effectiveZoneOf(state, inst) || inst.zone)) && !inst.tapped) {
       const why = inst.enteredTurn === state.turnSerial && !E.getKeywords(state, inst).aggressive ? 'Cannot attack the turn it was played (no Aggressive).' : 'Cannot attack.';
       actionsHtml += `<div class="insp-note">${esc(why)}</div>`;
     }
@@ -4823,7 +6509,16 @@ function renderInspector() {
     selectHandCard(idx);
   }));
   el.querySelectorAll('[data-attack]').forEach(b => b.addEventListener('click', () => toggleAttackMode(b.getAttribute('data-attack'))));
+  el.querySelectorAll('[data-inspect-uid]').forEach(b => b.addEventListener('click', () => {
+    const w = E.findInstByUid(state, b.getAttribute('data-inspect-uid'));
+    if (!w) return;
+    ui.sel = null;
+    ui.inspect = { cardId: w.cardId, uid: w.uid };
+    SFX.click();
+    renderAll();
+  }));
   el.querySelectorAll('[data-ability-clause]').forEach(b => b.addEventListener('click', () => {
+    if (!inst) return;
     attemptAbility(inst.uid, parseInt(b.getAttribute('data-ability-clause'), 10), null);
   }));
 }
@@ -5190,11 +6885,11 @@ function toggleAttackMode(uid) {
   renderAll();
 }
 
-function doAttack(lane) {
+function doAttack(lane, targetUid) {
   if (!state || !isHumanTurn() || !ui.sel || ui.sel.type !== 'attacker') return;
   const uid = ui.sel.uid;
   pushUndo();
-  const res = E.resolveAttack(state, uid, lane);
+  const res = E.resolveAttack(state, uid, lane, targetUid ? { targetUid } : {});
   if (!res.ok) { undoStack.pop(); toast(res.error || 'Attack failed'); SFX.error(); return; }
   ui.sel = null;
   const inst = E.findInstByUid(state, uid);
@@ -5253,8 +6948,12 @@ function handleInstClick(inst, zoneEl) {
     return;
   }
   if (ui.sel && ui.sel.type === 'attacker') {
-    if (inst.owner !== state.active && E.LANES.includes(inst.zone)) { doAttack(inst.zone); return; }
     if (ui.sel.uid === inst.uid) { toggleAttackMode(inst.uid); return; }
+    if (inst.owner !== state.active) {
+      const attacker = E.findInstByUid(state, ui.sel.uid);
+      const info = attacker ? attackTargetFor(attacker, inst.owner, inst.zone, inst) : null;
+      if (info) { doAttack(info.sourceLane, info.targetUid); return; }
+    }
     ui.sel = null;
     ui.inspect = { cardId: inst.cardId, uid: inst.uid };
     renderAll();
@@ -5300,7 +6999,11 @@ function handleInstClick(inst, zoneEl) {
 function handleZoneClick(p, zone) {
   if (!state) return;
   if (ui.sel && ui.sel.type === 'attacker') {
-    if (p !== state.active && E.LANES.includes(zone)) { doAttack(zone); return; }
+    if (p !== state.active) {
+      const attacker = E.findInstByUid(state, ui.sel.uid);
+      const info = attacker ? attackTargetFor(attacker, p, zone, null) : null;
+      if (info) { doAttack(info.sourceLane, null); return; }
+    }
     ui.sel = null;
     renderAll();
     return;
@@ -5663,7 +7366,7 @@ function deckGridHtml(list, opts = {}) {
 function openPileModal(p, pile) {
   const pl = state.players[p];
   const list = pile === 'deck' ? pl.deck.slice().reverse() : pile === 'discard' ? pl.discard.slice().reverse() : pl.retired.slice().reverse();
-  const title = `${esc(pl.name)} — ${pile === 'deck' ? 'Deck' : pile === 'discard' ? 'Scrap / Discard' : 'Retired'} (${list.length})`;
+  const title = `${esc(pl.name)} — ${pile === 'deck' ? 'Deck' : 'Scrap / Salvage'} (${list.length})`;
   const note = pile === 'deck' ? '<p style="font-size:11px;color:var(--paper-dim)">Shown in draw order (top of deck first). Click a card to inspect it.</p>' : '<p style="font-size:11px;color:var(--paper-dim)">Click a card to inspect it.</p>';
   showModal(modalShell(title, note + deckGridHtml(list),
     '<button class="btn" type="button" data-modal-close="1">Close</button>', { noClose: true }), 'pile', 'medium');
@@ -5769,17 +7472,17 @@ function openRulesModal() {
     <div class="rules-box"><h3>Shared Memory / Power Gauge</h3>
       The gauge runs from <code>100% P1</code> through <code>0%</code> to <code>100% P2</code> in 10% steps. P1 spending pushes the marker toward P2's side (positive); P2 spending pushes it toward P1's side (negative). <b>Turn retention:</b> your turn continues while the gauge is at 0% or on your side. When your action pushes it 10%+ onto the opponent's side, that action finishes resolving and the turn passes. You may also <b>End Turn</b> voluntarily at any time.</div>
     <div class="rules-box"><h3>Turn Structure</h3>
-      <b>1. Start Phase:</b> draw 1 card (if your deck is empty you lose by Deck-Out), ready (reactivate) your deactivated cards, then mandatory start-of-turn triggers resolve automatically. <b>2. Main Phase:</b> play cards, activate once-per-turn abilities, declare attacks, in any order. <b>3. End Phase:</b> mandatory end-of-turn triggers resolve, temporary modifiers are cleaned up, and the turn passes.</div>
-    <div class="rules-box"><h3>Playing Cards</h3>
-      Pay the card's Power cost from the shared gauge. Characters go to a legal empty slot: <b>Left Hall</b>, <b>Vent</b>, <b>Right Hall</b>, <b>Office</b>, or the unlimited <b>Off-Map</b> strip. Customizations / Persistent cards go to your Customizations zone. <b>Costumes</b> attach to one of your characters and share its slot. Negative costs gain Power instead.</div>
-    <div class="rules-box"><h3>Combat &amp; JP (Jumpscare Power)</h3>
-      A ready character in a lane may attack once per turn (it deactivates after attacking). Attack an opponent lane: the defender's card in that lane blocks if ready. Higher <b>JP</b> wins and destroys the loser; <b>ties destroy both</b>. Unblocked attacks are direct hits: the defender takes 1 damage (health moves 1 toward their loss edge). An <b>Office</b> defender can step in to block a direct hit. <b>Defender</b> cards can block from anywhere, even against Unstoppable. <b>Unstoppable</b> evades standard lane/office blocks. <b>Deactivated</b> cards cannot attack or block.</div>
+      <b>1. Start Phase:</b> draw 1 card (Player 1 skips their Turn 1 draw; an empty deck is an immediate Deck-Out loss), ready (reactivate) your deactivated cards, then mandatory start-of-turn triggers resolve automatically. <b>2. Main Phase:</b> play cards, activate optional abilities (tracked per card copy), declare attacks, in any order. <b>3. End Phase:</b> mandatory end-of-turn triggers resolve, temporary modifiers are cleaned up, and the turn passes.</div>
+    <div class="rules-box"><h3>Playing Cards &amp; Requirements</h3>
+      A card's <b>REQUIREMENT</b> is checked first, then its Requirement costs (discard / kill / SCRAP / return / stack placement) are paid automatically, then its Power cost is paid from the shared gauge. <b>CONTROL</b> means in play (never in hand). Characters enter a legal empty slot: <b>Left Hall</b>, <b>Vent</b>, <b>Right Hall</b>, <b>Office 1</b>, <b>Office 2</b>, or the unlimited <b>Off-Map</b> strip. One-shot Customizations resolve and go to Scrap; Persistent cards stay in Customizations; Costumes attach to a qualifying host. <b>Giant</b> cards occupy 2 adjacent spaces. Negative costs gain Power instead. Cost colors: purple &lt;0%, white 0%, green 10–30%, yellow 40–60%, red 70–90%, black 100%.</div>
+    <div class="rules-box"><h3>Combat, Mirrored Paths &amp; JP</h3>
+      Ready characters may attack once per turn, then deactivate. Lanes mirror across the table: <b>Left Hall → opponent's Right Hall</b>, <b>Vent → Vent</b>, <b>Right Hall → Left Hall</b>; after the opposing front slot, <b>both Offices</b> are reachable. Higher <b>JP</b> wins and destroys the loser; ties destroy both. An unblocked attack deals direct damage equal to the attacker's <b>JP</b>, moving the shared Health track toward the defender's loss edge. An active Office card protects the other Office slot; a front-row card protects both Offices behind it; an Office card cannot protect the front row. <b>Defender</b> blocks any attack from anywhere (even Unstoppable); <b>Unstoppable</b> skips normal lane/Office blocks. Deactivated cards cannot block and can be picked off in the attack path. <b>Office attackers</b> choose any lane. <b>Giant</b> attackers use both paths simultaneously and may hit directly and pick off a deactivated card at once; any single blocker stops them.</div>
     <div class="rules-box"><h3>Deckbuilding</h3>
       <b>Standard:</b> 40–50 cards. <b>Limited Credits:</b> 30–50 cards and at most 55 total rarity credits (☆=1, ☆☆=2, ☆☆☆=3, ☆☆☆☆=4). Maximum <b>3 copies</b> of any distinct card name (different incarnations count separately). 5-card opening hand, one optional mulligan each. Use the Deck Editor to build decks or import JSON.</div>
     <div class="rules-box"><h3>Keywords</h3>
-      <b>Aggressive:</b> may attack the turn it enters play. <b>Retired:</b> removed to the Retired pile instead of Scrap; cannot be salvaged. <b>Unstoppable / Defender:</b> see combat. <b>Archive:</b> reveal card(s) and put them on the bottom of the deck. <b>Scrap:</b> deactivate/destroy this card as a cost or trigger. <b>Wearables (Costumes):</b> attach to a host and add their JP and keywords. <b>Stacks &amp; Agony:</b> absorbed cards attach under the host and add +1 JP each. <b>Bizarre:</b> discard cards for JP/Power bonuses. <b>Persistent:</b> stays in the Customizations zone.</div>
+      <b>Aggressive:</b> may attack the turn it enters play. <b>Retired:</b> cannot declare normal attacks (forced attacks still work); when destroyed it still goes to Scrap. <b>Unstoppable / Defender:</b> see combat. <b>Archive:</b> reveal card(s) and put them on the bottom of the deck. <b>Scrap:</b> pay by deactivating an active card and then destroying it; already-deactivated cards cannot be scrapped. <b>Wearables (Costumes):</b> share a host's lane and act independently; they do not add JP or keywords, and the outer Wearable absorbs hits/effects aimed at the host. <b>Stacks &amp; Agony:</b> absorbed cards sit under a host (inactive); Agony grants the master the stacked cards' abilities. <b>Bizarre:</b> optional discard from hand on play to gain +20% Power (auto-resolved). <b>Persistent:</b> stays in Customizations.</div>
     <div class="rules-box"><h3>Counters &amp; Timing</h3>
-      <b>Virus</b> and <b>Light</b> counters are shown as badges on cards and fire "Upon Virus" / "Upon Light" triggers when added. <b>Music Box</b> counters power Puppet cards. <b>OPT</b> (Once Per Turn) abilities are optional and tracked <b>per card copy</b>. Start/End triggers are mandatory and auto-resolve. <b>Anti-recursion guard:</b> each turn tracks card provenance — self-salvage or same-copy retrieval loops are blocked and logged.</div>
+      <b>Virus</b> and <b>Light</b> counters are shown as badges on cards and fire "Upon Virus" / "Upon Light" triggers when added. <b>Music Box</b> counters power Puppet cards. <b>OPT</b> abilities are optional and tracked per card copy. Start/End triggers are mandatory and auto-resolve. <b>Anti-recursion:</b> a card playing or retrieving a card from Scrap cannot target itself or a same-name copy during that resolution chain. <b>ON_KILLED</b> triggers only when a card goes from play to Scrap (not discards from hand).</div>
     <div class="rules-box"><h3>Controls</h3>
       <b>Click-to-select → click-to-target:</b> tap a hand card to select it (the inspector opens on the left / above your hand), then tap a highlighted lane or zone. Tap a ready card → <i>Declare Attack</i> → tap a highlighted opponent lane. Drag-and-drop from hand also works on desktop. Tap any card to inspect it; tap empty tabletop or press <b>Esc</b> to close. Use the <b>☰</b> corner menu for Undo (<b>U</b>), Main Menu (<b>M</b> opens the match menu), Audio and Concede. The <b>Chat</b> tab at bottom-right shows the timestamped action log. The main menu hosts New Match, Deck Editor, Preset Decks, Cards, Rules and Settings.</div>
     <div class="rules-box"><h3>Card Text Fidelity</h3>

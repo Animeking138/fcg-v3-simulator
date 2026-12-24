@@ -20,6 +20,8 @@ function instMiniHtml(inst, opts = {}) {
   const cls = ['mini-card'];
   if (opts.small) cls.push('small');
   if (inst.tapped) cls.push('tapped');
+  cls.push('tier-' + E.costTier(card.power));
+  if (inst.span && inst.span.length > 1) cls.push('giant');
   if (inst.owner === 1) cls.push('opp-token');
   if (opts.targetable) cls.push('targetable');
   if (opts.selected) cls.push('selected');
@@ -55,24 +57,107 @@ function selectionContext() {
   return ctx;
 }
 
+function slotHasReadyBlocker(slot) {
+  if (!slot) return false;
+  const outer = E.outerWearable(slot);
+  if (outer) return !outer.tapped || !slot.tapped;
+  return !slot.tapped;
+}
+
+function attackerIsGiant(inst) {
+  if (!inst) return false;
+  const card = E.getCard(inst.cardId);
+  return !!(card && E.analyzeCard(card).keywords.giant);
+}
+
+function attackerLanes(inst) {
+  if (!inst) return [];
+  if (attackerIsGiant(inst)) {
+    if (Array.isArray(inst.span) && inst.span.length) {
+      const ls = inst.span.filter(z => E.LANES.includes(z));
+      if (ls.length) return ls;
+    }
+    const own = state && state.players[inst.owner];
+    if (own) {
+      const ls = E.LANES.filter(z => own.slots[z] === inst);
+      if (ls.length) return ls;
+    }
+    return [];
+  }
+  const zone = E.effectiveZoneOf ? E.effectiveZoneOf(state, inst) : inst.zone;
+  return E.LANES.includes(zone) ? [zone] : [];
+}
+
+/* Returns the source lane the engine should be given for an attack clicked on
+   `zone` (the opponent's zone), or null when that zone is not in the attack
+   path. Handles mirrored front rows, office attackers choosing a lane, and
+   Giant two-lane paths. */
+function attackTargetFor(attacker, p, zone, inst) {
+  if (!attacker || !state || p === state.active) return null;
+  if (zone === 'offMap' || zone === 'persistent') return null;
+  const opp = state.players[p];
+  const atkZone = E.effectiveZoneOf ? E.effectiveZoneOf(state, attacker) : attacker.zone;
+  const officeAtk = E.isOfficeZone(atkZone);
+  const myLanes = attackerLanes(attacker);
+  if (E.LANES.includes(zone)) {
+    if (officeAtk) {
+      const src = E.OPPOSING_LANE[zone] || zone;
+      return { sourceLane: src, targetUid: inst ? inst.uid : null };
+    }
+    const src = myLanes.find(s => (E.OPPOSING_LANE[s] || s) === zone);
+    if (!src) return null;
+    return { sourceLane: attackerIsGiant(attacker) ? atkZone : src, targetUid: inst ? inst.uid : null };
+  }
+  if (E.isOfficeZone(zone)) {
+    const candidateLanes = officeAtk ? E.LANES : myLanes;
+    const open = candidateLanes.filter(s => {
+      const oz = E.OPPOSING_LANE[s] || s;
+      return !slotHasReadyBlocker(opp.slots[oz]);
+    });
+    if (!open.length) return null;
+    const srcLane = officeAtk ? open[0] : (attackerIsGiant(attacker) ? atkZone : open[0]);
+    return { sourceLane: srcLane, targetUid: inst ? inst.uid : null };
+  }
+  return null;
+}
+
+function attackHintText(pv) {
+  if (!pv) return '';
+  if (pv.outcome === 'pickoff') {
+    const bn = pv.blocker && pv.blocker.inst ? E.cardName(pv.blocker.inst.cardId) : 'card';
+    return `PICKOFF ${bn}`;
+  }
+  if (pv.outcome === 'direct') {
+    let h = `DIRECT HIT → ${pv.jpA} DMG`;
+    if (pv.pickoff) h += ' + PICKOFF';
+    return h;
+  }
+  const bn = pv.blocker && pv.blocker.inst ? E.cardName(pv.blocker.inst.cardId) : '?';
+  const word = pv.outcome === 'win' ? 'WIN' : pv.outcome === 'lose' ? 'LOSE' : 'TIE (both)';
+  return `${word} vs ${bn} · ${pv.jpA} vs ${pv.jpD} JP`;
+}
+
 function slotHtml(p, zone, ctx, attacker) {
   const pl = state.players[p];
   let targetable = false;
   let hint = '';
   let attackCls = '';
   let inner = '';
-  const letter = zone === 'leftHall' ? 'L' : zone === 'vent' ? 'V' : zone === 'rightHall' ? 'R' : 'O';
+  const letter = zone === 'leftHall' ? 'L' : zone === 'vent' ? 'V' : zone === 'rightHall' ? 'R'
+    : zone === 'office' ? 'O1' : zone === 'office2' ? 'O2' : 'M';
+
+  const inst = (zone === 'offMap' || zone === 'persistent') ? null : pl.slots[zone];
 
   if (zone === 'offMap') {
     if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('offMap')) targetable = true;
+    if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach')) targetable = true;
     const list = pl.offMap || [];
     inner = `<div class="zone-list">${list.map(x => instMiniHtml(x, {
       small: true,
-      targetable: ctx.targetUids.has(x.uid),
+      targetable: ctx.targetUids.has(x.uid) || !!(ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach')),
       selected: !!(ui.inspect && ui.inspect.uid === x.uid),
     })).join('') || '<span class="zone-empty">EMPTY</span>'}</div>`;
   } else {
-    const inst = pl.slots[zone];
     if (ctx.handCard && p === ctx.handOwner) {
       if (ctx.handAllowed.includes('attach')) {
         if (inst) targetable = true;
@@ -80,15 +165,14 @@ function slotHtml(p, zone, ctx, attacker) {
         targetable = true;
       }
     }
-    if (attacker && isHumanTurn() && p !== state.active && E.LANES.includes(zone)) {
-      targetable = true;
-      attackCls = 'attack-target';
-      const pv = E.previewAttack(state, attacker, zone);
-      if (pv.outcome === 'direct') hint = 'DIRECT HIT → -1 HP';
-      else {
-        const bn = pv.blocker && pv.blocker.inst ? E.cardName(pv.blocker.inst.cardId) : '?';
-        const word = pv.outcome === 'win' ? 'WIN' : pv.outcome === 'lose' ? 'LOSE' : 'TIE (both)';
-        hint = `${word} vs ${bn} · ${pv.jpA} vs ${pv.jpD} JP`;
+    if (attacker && isHumanTurn() && p !== state.active) {
+      const atkInfo = attackTargetFor(attacker, p, zone, inst);
+      if (atkInfo) {
+        targetable = true;
+        attackCls = 'attack-target';
+        const pv = E.previewAttack(state, attacker, atkInfo.sourceLane,
+          atkInfo.targetUid ? { targetUid: atkInfo.targetUid } : {});
+        hint = attackHintText(pv);
       }
     }
     inner = inst ? instMiniHtml(inst, {
@@ -141,8 +225,7 @@ function pilesHtml(p, ctx) {
   return `<div class="corner-piles">
     <div class="pile-stack">
       <button class="stack-btn pile-btn pile-deck" type="button" data-pile="deck" data-owner="${p}" title="View Deck (${pl.deck.length})"><b>${pl.deck.length}</b>DECK</button>
-      <button class="stack-btn pile-btn pile-discard" type="button" data-pile="discard" data-owner="${p}" title="View Scrap / Discard (${pl.discard.length})"><b>${pl.discard.length}</b>SCRAP</button>
-      <button class="stack-btn pile-btn pile-retired" type="button" data-pile="retired" data-owner="${p}" title="View Retired pile (${pl.retired.length})"><b>${pl.retired.length}</b>RETIRED</button>
+      <button class="stack-btn pile-btn pile-discard" type="button" data-pile="discard" data-owner="${p}" title="View Scrap / Salvage (${pl.discard.length})"><b>${pl.discard.length}</b>SCRAP</button>
     </div>
     <div class="persistent-zone ${persTarget ? 'targetable' : ''}" data-zone="persistent" data-owner="${p}" title="Customizations / Persistent cards">
       <div class="zone-label">CUSTOMIZATIONS (${pl.persistent.length})</div>
@@ -164,7 +247,7 @@ function sideHtml(p, ctx, attacker) {
   const pl = state.players[p];
   const isActive = state.phase === 'playing' && state.active === p;
   const innerOrder = p === 0 ? ['leftHall', 'vent', 'rightHall'] : ['rightHall', 'vent', 'leftHall'];
-  const outerOrder = p === 0 ? ['offMap', 'office'] : ['office', 'offMap'];
+  const outerOrder = p === 0 ? ['offMap', 'office', 'office2'] : ['office2', 'office', 'offMap'];
   const innerRow = `<div class="lane-row inner">${innerOrder.map(z => slotHtml(p, z, ctx, attacker)).join('')}</div>`;
   const outerRow = `<div class="lane-row outer">${outerOrder.map(z => slotHtml(p, z, ctx, attacker)).join('')}</div>`;
   const lanes = `<div class="lanes-area">${p === 0 ? innerRow + outerRow : outerRow + innerRow}</div>`;
@@ -273,12 +356,12 @@ function handCardHtml(cardId, index, selected, disabled, small, inspected) {
   const card = E.getCard(cardId);
   if (!card) return '';
   const tags = E.keywordTags(card).slice(0, 4);
-  const cls = ['hand-card'];
+  const cls = ['hand-card', 'tier-' + E.costTier(card.power)];
   if (selected) cls.push('selected');
   else if (inspected) cls.push('inspecting');
   if (disabled) cls.push('disabled');
   if (small) cls.push('small');
-  return `<div class="${cls.join(' ')}" data-hand-index="${index}" draggable="${disabled ? 'false' : 'true'}" title="${esc(card.name)}" aria-label="${esc(card.name)}">
+  return `<div class="${cls.join(' ')}" data-hand-index="${index}" data-cost-tier="${esc(E.costTier(card.power))}" draggable="${disabled ? 'false' : 'true'}" title="${esc(card.name)}" aria-label="${esc(card.name)}">
     ${cardArtHtml(card)}
     <div class="hand-name-label">${esc(card.name)}</div>
     ${tags.length ? `<div class="hand-kw">${tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
@@ -398,6 +481,9 @@ function renderInspector() {
     }
     if (inst.jpCounters) counterChips.push(`<span class="pill">JP ${inst.jpCounters > 0 ? '+' : ''}${inst.jpCounters}</span>`);
     if (wearNames.length) counterChips.push(`<span class="pill teal">Wearables ×${wearNames.length}</span>`);
+    for (const w of (inst.wearables || [])) {
+      counterChips.push(`<button class="pill teal" type="button" data-inspect-uid="${esc(w.uid)}" title="Inspect ${esc(E.cardName(w.cardId))}">${esc(E.cardName(w.cardId))}</button>`);
+    }
     if (stackNames.length) counterChips.push(`<span class="pill crimson">Stacks ×${stackNames.length}</span>`);
   }
 
@@ -415,7 +501,7 @@ function renderInspector() {
         ${card.design ? `<span class="pill">${esc(card.design)}</span>` : ''}
       </div>
       <div class="insp-chips">
-        <div class="chip"><span>POWER</span><b>${esc(powerText(card))}</b></div>
+        <div class="chip tier-${esc(E.costTier(card.power))}"><span>POWER</span><b>${esc(powerText(card))}</b></div>
         <div class="chip"><span>JP</span><b>${live ? live.jp : esc(jpText(card))}</b>${live && live.jp !== live.base ? `<small>base ${live.base}</small>` : ''}</div>
         <div class="chip"><span>CREDIT</span><b>${E.creditCost(card)}</b></div>
       </div>
@@ -428,12 +514,22 @@ function renderInspector() {
 
   if (inst) {
     const ctl = state.players[inst.owner];
+    const host = inst.hostUid ? E.findInstByUid(state, inst.hostUid) : null;
+    const spanTxt = inst.span && inst.span.length ? inst.span.map(z => E.ZONE_LABEL[z] || z).join(' + ') : '';
+    const zoneTxt = inst.zone === 'wearable' && host
+      ? `Wearable on ${E.cardName(host.cardId)}`
+      : (E.ZONE_LABEL[inst.zone] || inst.zone);
+    const kw = E.getKeywords(state, inst);
+    const kwList = Object.keys(kw).filter(k => kw[k]).map(k => k.charAt(0).toUpperCase() + k.slice(1));
     html += `<div class="insp-section"><h3>LIVE STATE</h3>
       <div class="insp-live">
         <div class="row"><span>Controller</span><span>${esc(ctl ? ctl.name : '?')}</span></div>
-        <div class="row"><span>Zone</span><span>${esc(E.ZONE_LABEL[inst.zone] || inst.zone)}</span></div>
+        <div class="row"><span>Zone</span><span>${esc(zoneTxt)}</span></div>
+        ${spanTxt ? `<div class="row"><span>Giant Span</span><span>${esc(spanTxt)}</span></div>` : ''}
+        ${host ? `<div class="row"><span>Host</span><span>${esc(E.cardName(host.cardId))}</span></div>` : ''}
         <div class="row"><span>Status</span><span>${esc(live.status)}</span></div>
         <div class="row"><span>Effective JP</span><span>${live.jp}</span></div>
+        <div class="row"><span>Keywords</span><span>${esc(kwList.join(', ') || 'None')}</span></div>
         <div class="row"><span>JP counters</span><span>${inst.jpCounters > 0 ? '+' : ''}${inst.jpCounters || 0}</span></div>
         <div class="row"><span>Counters</span><span>${esc(cEntries.join(', ') || 'None')}</span></div>
         <div class="row"><span>Wearables</span><span>${esc(wearNames.join(', ') || 'None')}</span></div>
@@ -473,8 +569,14 @@ function renderInspector() {
   if (inst && ownActive) {
     if (E.canAttack(state, inst)) {
       const atkMode = ui.sel && ui.sel.type === 'attacker' && ui.sel.uid === inst.uid;
-      actionsHtml += `<button class="btn ${atkMode ? 'danger' : 'primary'} ability-btn" type="button" data-attack="${esc(inst.uid)}">${atkMode ? '✕ Cancel Attack' : '⚔ Declare Attack (choose opponent lane)'}</button>`;
-    } else if (E.LANES.includes(inst.zone) && !inst.tapped) {
+      const attackZone = E.effectiveZoneOf(state, inst) || inst.zone;
+      const atkLabel = E.isOfficeZone(attackZone)
+        ? '⚔ Declare Attack (choose a lane)'
+        : attackerIsGiant(inst)
+          ? '⚔ Declare Attack (two-lane path)'
+          : '⚔ Declare Attack (choose target in path)';
+      actionsHtml += `<button class="btn ${atkMode ? 'danger' : 'primary'} ability-btn" type="button" data-attack="${esc(inst.uid)}">${atkMode ? '✕ Cancel Attack' : atkLabel}</button>`;
+    } else if ((E.LANES.includes(E.effectiveZoneOf(state, inst) || inst.zone) || E.isOfficeZone(E.effectiveZoneOf(state, inst) || inst.zone)) && !inst.tapped) {
       const why = inst.enteredTurn === state.turnSerial && !E.getKeywords(state, inst).aggressive ? 'Cannot attack the turn it was played (no Aggressive).' : 'Cannot attack.';
       actionsHtml += `<div class="insp-note">${esc(why)}</div>`;
     }
@@ -523,7 +625,16 @@ function renderInspector() {
     selectHandCard(idx);
   }));
   el.querySelectorAll('[data-attack]').forEach(b => b.addEventListener('click', () => toggleAttackMode(b.getAttribute('data-attack'))));
+  el.querySelectorAll('[data-inspect-uid]').forEach(b => b.addEventListener('click', () => {
+    const w = E.findInstByUid(state, b.getAttribute('data-inspect-uid'));
+    if (!w) return;
+    ui.sel = null;
+    ui.inspect = { cardId: w.cardId, uid: w.uid };
+    SFX.click();
+    renderAll();
+  }));
   el.querySelectorAll('[data-ability-clause]').forEach(b => b.addEventListener('click', () => {
+    if (!inst) return;
     attemptAbility(inst.uid, parseInt(b.getAttribute('data-ability-clause'), 10), null);
   }));
 }

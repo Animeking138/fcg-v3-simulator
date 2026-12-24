@@ -94,16 +94,31 @@ function autoPickTarget(state, p, op, sourceInst) {
   return sourceInst || null;
 }
 
-function openZoneFor(state, p, card) {
+function openZoneFor(state, p, card, excludeZone) {
   const pl = state.players[p];
   const allowed = allowedZones(card);
+  const a = analyzeCard(card);
   if (allowed.includes('persistent')) return 'persistent';
   if (allowed.includes('attach')) {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && (LANES.includes(x.zone) || x.zone === 'office'));
+    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && x.uid && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'));
     return hosts.length ? 'attach' : null;
   }
-  for (const z of LANES) if (allowed.includes(z) && !pl.slots[z]) return z;
-  if (allowed.includes('office') && !pl.slots.office) return 'office';
+  for (const z of LANES) {
+    if (!allowed.includes(z) || pl.slots[z] || z === excludeZone) continue;
+    if (a.keywords.giant) {
+      const partner = (ADJACENT_LANES[z] || []).find(az => !pl.slots[az] && az !== excludeZone);
+      if (!partner) continue;
+    }
+    return z;
+  }
+  for (const z of OFFICE_ZONES) {
+    if (!allowed.includes(z) || pl.slots[z] || z === excludeZone) continue;
+    if (a.keywords.giant) {
+      const other = z === 'office' ? 'office2' : 'office';
+      if (pl.slots[other] || other === excludeZone) continue;
+    }
+    return z;
+  }
   if (allowed.includes('offMap')) return 'offMap';
   return null;
 }
@@ -112,13 +127,24 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
   const card = getCard(cardId);
   if (!card || card.power == null) return null;
   const pl = state.players[p];
-  const zone = preferredZone || openZoneFor(state, p, card);
+  let zone = preferredZone || openZoneFor(state, p, card);
   if (!zone) return null;
+  const a = analyzeCard(card);
+  if (zone !== 'attach' && zone !== 'persistent' && zone !== 'offMap') {
+    const allowed = allowedZones(card);
+    let zoneOk = allowed.includes(zone) && !pl.slots[zone];
+    if (zoneOk && a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone))) {
+      if (LANES.includes(zone)) zoneOk = !!(ADJACENT_LANES[zone] || []).find(az => !pl.slots[az]);
+      else zoneOk = !pl.slots[zone === 'office' ? 'office2' : 'office'];
+    }
+    if (!zoneOk) zone = openZoneFor(state, p, card);
+    if (!zone) return null;
+  }
   const inst = createInst(state, cardId, p, zone);
   let host = null;
   if (zone === 'attach') {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && (LANES.includes(x.zone) || x.zone === 'office'))
-      .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
+      .sort((a2, b2) => effectiveJp(state, b2) - effectiveJp(state, a2));
     host = hosts[0];
     if (!host) return null;
     inst.zone = 'wearable';
@@ -126,14 +152,52 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
     host.wearables.push(inst);
   } else {
     placeInst(state, p, inst, zone);
+    if (a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone))) {
+      let partner = null;
+      if (LANES.includes(zone)) {
+        partner = (ADJACENT_LANES[zone] || []).find(az => !pl.slots[az]);
+      } else {
+        const other = zone === 'office' ? 'office2' : 'office';
+        if (!pl.slots[other]) partner = other;
+      }
+      if (!partner) { removeInstFromPlay(state, inst); return null; }
+      inst.span = [zone, partner];
+      pl.slots[partner] = inst;
+    }
   }
   let cost = card.power || 0;
   if (discount) cost = Math.round(cost * (100 - Math.min(100, discount)) / 100);
   if (cost > 0) spendPower(state, p, cost, `${pl.name} plays ${card.name} (cost ${cost}%)`);
   else if (cost < 0) gainPower(state, p, -cost, `${pl.name} gains ${-cost}% from ${card.name}`);
   addLog(state, `${pl.name} plays ${card.name} to ${ZONE_LABEL[inst.zone] || 'the map'} for ${cost}% power.`, 'card');
+  applyBizarreOnPlay(state, p, card, a);
   fireTriggers(state, p, 'whenPlayed', inst);
+  // One-shot Customizations resolve and move to Scrap.
+  if (isOneShotCustomization(card) && state.winner === null) {
+    if (a.ops && a.ops.length) executeOps(state, p, a.ops, inst, {});
+    if (state.winner === null) {
+      removeInstFromPlay(state, inst);
+      pl.discard.push(cardId);
+      addLog(state, `${card.name} resolves and goes to ${pl.name}'s Scrap pile.`, 'card');
+    }
+  }
   return inst;
+}
+
+function antiRecursionKey(card) {
+  if (!card) return '';
+  return String(card.name || card.id || '').trim().toLowerCase();
+}
+
+function antiRecursionBlocked(state, p, card, sourceInst) {
+  if (!card) return true;
+  const key = antiRecursionKey(card);
+  if (sourceInst) {
+    const srcCard = getCard(sourceInst.cardId);
+    if (srcCard && antiRecursionKey(srcCard) === key) return true;
+  }
+  if (state._chainRetrieved && state._chainRetrieved[`${key}#${p}`]) return true;
+  return false;
 }
 
 function playFromZone(state, p, from, filter, discount, sourceInst) {
@@ -143,18 +207,25 @@ function playFromZone(state, p, from, filter, discount, sourceInst) {
   for (let i = pool.length - 1; i >= 0; i--) {
     const c = getCard(pool[i]);
     if (!c || c.power == null) continue;
+    if (from === 'salvage' && antiRecursionBlocked(state, p, c, sourceInst)) continue;
     if (filter && !matchesFilter(state, { cardId: pool[i] }, filter)) continue;
     const score = (typeof aiCardScore === 'function' ? aiCardScore(c) : (c.jp || 0) * 10) - (c.power || 0) * 0.2;
     if (score > best) { best = score; idx = i; }
   }
   if (idx < 0) return null;
   const cid = pool.splice(idx, 1)[0];
+  const card = getCard(cid);
   const inst = putCardIntoPlay(state, p, cid, discount || 0, sourceInst);
   if (!inst) {
     if (from === 'salvage') pl.discard.push(cid);
     else if (from === 'deck') pl.deck.push(cid);
     else pl.hand.push(cid);
     return null;
+  }
+  if (from === 'salvage' && card) {
+    state._chainRetrieved = state._chainRetrieved || {};
+    state._chainRetrieved[`${antiRecursionKey(card)}#${p}`] = true;
+    addLog(state, `[Anti-Recursion] ${cardName(cid)} played from salvage is locked for this chain.`, 'anti');
   }
   return inst;
 }
@@ -166,6 +237,42 @@ function bounceInst(state, inst) {
   removeInstFromPlay(state, inst);
   state.players[owner].hand.push(cid);
   addLog(state, `${cardName(cid)} returns to ${pName(state, owner)}'s hand.`, 'salvage');
+}
+
+function moveInstToOpenZone(state, inst) {
+  if (!inst) return null;
+  const owner = inst.owner;
+  const pl = state.players[owner];
+  const card = getCard(inst.cardId);
+  const a = analyzeCard(card);
+  if (a.keywords.giant) {
+    const avail = (z) => !pl.slots[z] || pl.slots[z] === inst;
+    let dest = null, partner = null;
+    const currentSpan = Array.isArray(inst.span) ? inst.span.slice() : null;
+    for (const z of LANES) {
+      const az = (ADJACENT_LANES[z] || []).find(x => avail(x));
+      if (!az) continue;
+      if (currentSpan && currentSpan.includes(z) && currentSpan.includes(az)) continue;
+      dest = z; partner = az; break;
+    }
+    if (!dest && avail('office') && avail('office2') &&
+        !(currentSpan && currentSpan.includes('office') && currentSpan.includes('office2'))) {
+      dest = 'office'; partner = 'office2';
+    }
+    if (!dest) return null;
+    const oldZone = inst.zone;
+    removeInstFromPlay(state, inst);
+    placeInst(state, owner, inst, dest);
+    inst.span = [dest, partner];
+    pl.slots[partner] = inst;
+    return oldZone === dest ? null : dest;
+  }
+  const oldZone = inst.zone;
+  const dest = openZoneFor(state, owner, card, oldZone);
+  if (!dest || dest === oldZone || dest === 'attach') return null;
+  removeInstFromPlay(state, inst);
+  placeInst(state, owner, inst, dest);
+  return dest;
 }
 
 function applyOp(state, p, op, sourceInst, ctx = {}) {
@@ -340,17 +447,17 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       break;
     }
     case 'destroySelf':
-      if (sourceInst) destroyCard(state, sourceInst, { effect: true });
+      if (sourceInst) destroyCard(state, sourceInst, { effect: true, byPlayer: p });
       break;
     case 'destroyTarget': {
       const t = targetInst();
-      if (t) destroyCard(state, t, { effect: true });
+      if (t) destroyCard(state, t, { effect: true, byPlayer: p });
       else addLog(state, `${label}: no valid target to destroy.`, 'info');
       break;
     }
     case 'destroyAll': {
       const list = scopedList(op.scope, op.filter).slice();
-      for (const x of list) { if (state.winner === null) destroyCard(state, x, { effect: true }); }
+      for (const x of list) { if (state.winner === null) destroyCard(state, x, { effect: true, byPlayer: p }); }
       break;
     }
     case 'discard': {
@@ -455,26 +562,35 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       break;
     case 'salvageTop': {
       if (!pl.discard.length) { addLog(state, `${pl.name}'s Scrap pile is empty.`, 'info'); break; }
-      const cid = pl.discard[pl.discard.length - 1];
-      const key = `${cid}#${p}`;
-      if (state.retrievedThisTurn[key]) {
-        addLog(state, `[Anti-Recursion] Blocked retrieval of ${cardName(cid)}: same copy already salvaged this turn.`, 'anti');
+      let foundIdx = -1;
+      for (let i = pl.discard.length - 1; i >= 0; i--) {
+        const c = getCard(pl.discard[i]);
+        if (!antiRecursionBlocked(state, p, c, sourceInst)) { foundIdx = i; break; }
+      }
+      if (foundIdx < 0) {
+        addLog(state, `[Anti-Recursion] Blocked salvage retrieval: only same-name cards remain in this chain.`, 'anti');
         break;
       }
-      state.retrievedThisTurn[key] = true;
-      pl.discard.pop();
+      const cid = pl.discard[foundIdx];
+      const c = getCard(cid);
+      const key = antiRecursionKey(c) || cid;
+      state._chainRetrieved = state._chainRetrieved || {};
+      state._chainRetrieved[`${key}#${p}`] = true;
+      pl.discard.splice(foundIdx, 1);
       pl.hand.push(cid);
       addLog(state, `${pl.name} salvages ${cardName(cid)} from Scrap to hand.`, 'salvage');
       break;
     }
     case 'returnSelf': {
       if (!sourceInst) break;
-      const key = `${sourceInst.cardId}#${sourceInst.uid}`;
-      if (state.retrievedThisTurn[key]) {
-        addLog(state, `[Anti-Recursion] Blocked self-return of ${cardName(sourceInst.cardId)}: already returned this turn.`, 'anti');
+      const scard = getCard(sourceInst.cardId);
+      const key = `${antiRecursionKey(scard) || sourceInst.cardId}#${p}`;
+      if (state._chainRetrieved && state._chainRetrieved[key]) {
+        addLog(state, `[Anti-Recursion] Blocked self-return of ${cardName(sourceInst.cardId)}: already returned in this chain.`, 'anti');
         break;
       }
-      state.retrievedThisTurn[key] = true;
+      state._chainRetrieved = state._chainRetrieved || {};
+      state._chainRetrieved[key] = true;
       const cid = sourceInst.cardId;
       const owner = sourceInst.owner;
       removeInstFromPlay(state, sourceInst);
@@ -520,28 +636,28 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     }
     case 'moveSelf': {
       if (!sourceInst) break;
-      const card = getCard(sourceInst.cardId);
-      const dest = openZoneFor(state, p, card);
-      if (!dest || dest === sourceInst.zone || dest === 'attach') { addLog(state, `${label}: no open space to move to.`, 'info'); break; }
-      removeInstFromPlay(state, sourceInst);
-      placeInst(state, p, sourceInst, dest);
-      addLog(state, `${card.name} moves to ${ZONE_LABEL[dest]}.`, 'card');
+      const moved = moveInstToOpenZone(state, sourceInst);
+      if (!moved) addLog(state, `${label}: no open space to move to.`, 'info');
+      else addLog(state, `${cardName(sourceInst.cardId)} moves to ${ZONE_LABEL[moved]}.`, 'card');
       break;
     }
     case 'moveTarget': {
       const t = targetInst();
       if (!t) { addLog(state, `${label}: no card to move.`, 'info'); break; }
-      const card = getCard(t.cardId);
-      const dest = openZoneFor(state, t.owner, card);
-      if (!dest || dest === t.zone || dest === 'attach') { addLog(state, `${label}: no open space to move ${card ? card.name : 'card'}.`, 'info'); break; }
-      removeInstFromPlay(state, t);
-      placeInst(state, t.owner, t, dest);
-      addLog(state, `${card ? card.name : 'Card'} moves to ${ZONE_LABEL[dest]}.`, 'card');
+      const moved = moveInstToOpenZone(state, t);
+      if (!moved) addLog(state, `${label}: no open space to move ${cardName(t.cardId)}.`, 'info');
+      else addLog(state, `${cardName(t.cardId)} moves to ${ZONE_LABEL[moved]}.`, 'card');
       break;
     }
     case 'swapCards': {
-      const cards = LANES.map(z => pl.slots[z]).filter(Boolean);
+      const zones = LANES.concat(OFFICE_ZONES);
+      const cards = zones.map(z => pl.slots[z]).filter(Boolean)
+        .filter((x, i, arr) => arr.indexOf(x) === i);
       if (cards.length < 2) { addLog(state, `${label}: need two cards on your map to switch places.`, 'info'); break; }
+      if (cards.some(x => Array.isArray(x.span) && x.span.length > 1)) {
+        addLog(state, `${label}: a Giant cannot switch places with another card.`, 'info');
+        break;
+      }
       const a = cards[0], b = cards[1];
       const za = a.zone, zb = b.zone;
       pl.slots[za] = b; b.zone = za;
@@ -602,7 +718,7 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     }
     case 'forcedAttack': {
       if (!sourceInst || (state._forcedDepth || 0) > 2) break;
-      if (!canAttack(state, sourceInst)) break;
+      if (!canAttack(state, sourceInst, { ignoreRetired: true })) break;
       let bestLane = LANES[0], bestVal = -1e9;
       for (const lane of LANES) {
         const pv = previewAttack(state, sourceInst, lane);
@@ -644,6 +760,10 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
 }
 
 function executeOps(state, p, ops, sourceInst, ctx = {}) {
+  return runResolutionChain(state, () => executeOpsInner(state, p, ops, sourceInst, ctx));
+}
+
+function executeOpsInner(state, p, ops, sourceInst, ctx = {}) {
   if (!ops || !ops.length) return 0;
   let count = 0;
   for (const rawOp of ops) {

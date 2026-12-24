@@ -176,12 +176,15 @@ function detectKeywords(card, text) {
   kw.unstoppable = /(^|\n)\s*unstoppable\b/i.test(text) || /unstoppable\s*\(this card can't be blocked/i.test(text);
   kw.retired = /(^|\n)\s*retired\b/i.test(text) || /retired\s*\(this card can't attack/i.test(text);
   kw.defender = /(^|\n)\s*defender\b/i.test(text) || /defender\s*\(this card (?:can )?block/i.test(text);
-  kw.persistent = /(^|\n)\s*persistent\b/i.test(text) || /persistent\s*\(/i.test(text);
+  kw.persistent = /(^|\n)\s*pers(?:is|i[sn])tent\b/i.test(text) || /persistent\s*\(/i.test(text);
   kw.archive = /\barchive\b/i.test(text);
-  kw.bizarre = /\bbizarre\b/i.test(text);
+  // Ignore bracketed/trait references such as [Bizarre] or {BIzaRRE} when
+  // deciding whether the card itself carries the keyword.
+  const plainText = text.replace(/\{[^}]*\}|\[[^\]]*\]/g, ' ');
+  kw.bizarre = /(?:^|[.,\n]\s*|\s)bizarre\b/i.test(plainText) && /\bbizarre\b/i.test(plainText);
   kw.scrap = /(^|\n)\s*SCRAP\b/i.test(text) || /\bSCRAP this card\b/i.test(text);
   kw.agony = /\bagony\b/i.test(text);
-  kw.giant = /\bgiant\b/i.test(text);
+  kw.giant = /(^|[.,\n]\s*)giant\b/i.test(plainText);
   kw.hoax = /\bhoax\b/i.test(text);
   kw.wearable = /costume/i.test(card.type || '') || /\bworn by\b|\bwearable\b/i.test(text);
   return kw;
@@ -207,6 +210,7 @@ function analyzeCard(card) {
     if (!triggers[cl.trigger]) triggers[cl.trigger] = [];
     triggers[cl.trigger].push(cl);
   }
+  clauses.forEach((cl, i) => { cl._idx = i; });
   // SCRAP abilities live in the passive prefix (e.g. "SCRAP this card- ...")
   const scrapLines = passive.split('\n').filter(l => /\bSCRAP\b/i.test(l));
   if (scrapLines.length) {
@@ -216,6 +220,7 @@ function analyzeCard(card) {
       trigger: 'opt', label: 'Scrap', uses: 1, text: scrapText,
       ops: scrapOps, scrap: true,
     };
+    scrapClause._idx = clauses.length;
     clauses.push(scrapClause);
     triggers.opt.push(scrapClause);
     triggers.scrap.push(scrapClause);
@@ -227,7 +232,7 @@ function analyzeCard(card) {
     triggers,
     passive,
     ops: parseOps(passive),
-    cantAttack: /\bcan(?:'t|not) attack\b/i.test(text) || keywords.retired,
+    cantAttack: keywords.retired || /\b(?:can(?:'t|not)|won't) attack\b(?![^.]*\b(?:unless|if|while|directly|without)\b)/i.test(text),
     immuneEffects: /can(?:'t|not) be (?:removed from play|destroyed) by (?:card )?effects/i.test(text),
     cannotBeKilledByEffects: /can(?:'t|not) be (?:removed from play|destroyed) by (?:card )?effects/i.test(text),
   };
@@ -235,12 +240,23 @@ function analyzeCard(card) {
   return analysis;
 }
 
+function isCustomizationCard(card) {
+  if (!card) return false;
+  return /customization/i.test(card.type || '');
+}
+
+function isOneShotCustomization(card) {
+  if (!isCustomizationCard(card)) return false;
+  return !analyzeCard(card).keywords.persistent;
+}
+
 function allowedZones(card) {
   if (!card) return [];
   const type = card.type || '';
   const a = analyzeCard(card);
-  if (/costume/i.test(type) || a.keywords.wearable) return ['attach'];
-  if (/customization/i.test(type) || (a.keywords.persistent && card.jp == null)) return ['persistent'];
+  if (/costume/i.test(type) || a.keywords.wearable || /\bcan be WORN by\b/i.test(card.effect || '') ||
+      /must be played on a card that can(?: it can)? WEAR/i.test(card.effect || '')) return ['attach'];
+  if (isCustomizationCard(card) || (a.keywords.persistent && card.jp == null)) return ['persistent'];
   const raw = String(card.map || '').toLowerCase();
   const tokens = raw.split(/[\/,]/).map(s => s.trim().replace(/_/g, ' ')).filter(Boolean);
   const zones = new Set();
@@ -251,28 +267,73 @@ function allowedZones(card) {
     else if (tk === 'vent') zones.add('vent');
     else if (tk.includes('front')) { LANES.forEach(z => zones.add(z)); }
     else if (tk === 'halls') { zones.add('leftHall'); zones.add('rightHall'); }
-    else if (tk.includes('office')) zones.add('office');
+    else if (tk.includes('office')) {
+      if (tk.includes('left office')) zones.add('office');
+      else if (tk.includes('right office')) zones.add('office2');
+      else { zones.add('office'); zones.add('office2'); }
+    }
     else if (tk === 'left side') { zones.add('leftHall'); zones.add('office'); }
-    else if (tk === 'right side') { zones.add('rightHall'); zones.add('office'); }
-    else if (tk === 'omni' || tk === 'uber' || tk.includes('omni')) { LANES.forEach(z => zones.add(z)); zones.add('office'); zones.add('offMap'); }
-    else if (tk === 'opponent') { LANES.forEach(z => zones.add(z)); zones.add('office'); }
+    else if (tk === 'right side') { zones.add('rightHall'); zones.add('office2'); }
+    else if (tk === 'omni' || tk === 'uber' || tk.includes('omni')) { LANES.forEach(z => zones.add(z)); zones.add('office'); zones.add('office2'); zones.add('offMap'); }
+    else if (tk.startsWith('opponent')) {
+      if (tk.includes('vent')) zones.add('vent');
+      else if (tk.includes('front')) LANES.forEach(z => zones.add(z));
+      else { LANES.forEach(z => zones.add(z)); zones.add('office'); zones.add('office2'); }
+    }
   }
   if (!zones.size) zones.add('offMap');
   return Array.from(zones);
 }
 
-function canAttack(state, inst) {
+function canAttack(state, inst, opts = {}) {
   if (!inst || state.phase !== 'playing' || state.winner !== null) return false;
   if (inst.owner !== state.active) return false;
   if (inst.tapped) return false;
-  if (!LANES.includes(inst.zone)) return false;
+  const zone = effectiveZoneOf(state, inst);
+  if (!LANES.includes(zone) && !isOfficeZone(zone)) return false;
   const card = getCard(inst.cardId);
   if (!card) return false;
   const a = analyzeCard(card);
   const kw = getKeywords(state, inst);
-  if (a.cantAttack || kw.retired) return false;
-  if (inst.flags && inst.flags.cantAttack) return false;
+  const text = card.effect || '';
+  if (kw.retired && !opts.ignoreRetired) return false;
+  if (inst.flags && inst.flags.cantAttack && !opts.ignoreRetired) return false;
+  if (a.cantAttack && !opts.ignoreRetired) return false;
+  if (/\b(?:this card|it) won't attack\b/i.test(text)) return false;
+  if (/can't attack under any conditions/i.test(text)) return false;
+  if (/can't attack or block normally/i.test(text) && !opts.ignoreRetired) return false;
   if (inst.enteredTurn === state.turnSerial && !kw.aggressive) return false;
+  const hasVirus = ((inst.counters || {}).virus || 0) > 0;
+  const isWorn = inst.zone === 'wearable' || !!(inst.wearables && inst.wearables.length);
+  if (/can't attack unless (?:it being WORN or )?has a Virus/i.test(text) && !(hasVirus || isWorn)) return false;
+  if (/can't attack unless (?:it being )?WORN/i.test(text) && !isWorn) return false;
+  if (/this card can only attack if it has a "Virus" counter/i.test(text) && !hasVirus) return false;
+  if (/This card has two modes- "Lights On" & "Lights Off"/i.test(text) && inst.flags && inst.flags.lightsOff === false) return false;
+  const opp = state.players[oppOf(inst.owner)];
+  if (/can't (?:block or )?attack if there are less then 2 card on your opponent's map/i.test(text)) {
+    const n = allInPlay(state, oppOf(inst.owner)).filter(x => x.zone !== 'wearable').length;
+    if (n < 2) return false;
+  }
+  if (/can't attack unless there's a deactivated card in your opponent's office/i.test(text)) {
+    if (!OFFICE_ZONES.some(z => opp.slots[z] && opp.slots[z].tapped)) return false;
+  }
+  if (/cannot attack while it has counters/i.test(text)) {
+    const tot = Object.values(inst.counters || {}).reduce((x, y) => x + y, 0) + (inst.jpCounters || 0);
+    if (tot > 0) return false;
+  }
+  if (/can't attack or block unless you discard a card/i.test(text) && !(state.players[inst.owner].hand.length > 0)) return false;
+  if (/can't attack unless an effect/i.test(text) && !opts.ignoreRetired) return false;
+  if (/cannot attack if there's an active card in its path/i.test(text) || /can't attack while there's an active card in its path/i.test(text)) {
+    const pathBlocked = (lane) => {
+      const z = OPPOSING_LANE[lane] || lane;
+      const front = opp.slots[z];
+      if (laneBlockerFor(state, front)) return true;
+      return OFFICE_ZONES.some(o => laneBlockerFor(state, opp.slots[o]));
+    };
+    if (isOfficeZone(zone)) {
+      if (!LANES.some(lane => !pathBlocked(lane))) return false;
+    } else if (pathBlocked(zone)) return false;
+  }
   return true;
 }
 
