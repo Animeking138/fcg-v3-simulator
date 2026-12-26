@@ -44,7 +44,12 @@ function aiChooseZone(state, p, card, allowed) {
   const pl = state.players[p];
   const opp = state.players[oppOf(p)];
   if (allowed.includes('attach')) {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
+    if (analyzeCard(card).keywords.augment) {
+      const host = typeof chooseAugmentHost === 'function' ? chooseAugmentHost(state, p, card) : null;
+      if (!host) return null;
+      return { zone: 'attach', targetUid: host.uid };
+    }
+    const hosts = allInPlay(state, p).filter(x => !isAttachedZone(x.zone) && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
       .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
     if (!hosts.length) return null;
     return { zone: 'attach', targetUid: hosts[0].uid };
@@ -84,12 +89,17 @@ function aiAttackLanes(state, atk) {
   if (!atk) return [];
   const card = getCard(atk.cardId);
   const a = card ? analyzeCard(card) : null;
+  const zone = effectiveZoneOf(state, atk) || atk.zone;
   if ((a && a.keywords.giant) || getKeywords(state, atk).giant) {
-    if (Array.isArray(atk.span) && atk.span.length) return [atk.span[0]];
-    return LANES.includes(atk.zone) ? [atk.zone] : [];
+    if (isOfficeZone(zone)) return LANES.slice();
+    if (Array.isArray(atk.span) && atk.span.length) {
+      const lane = atk.span.find(z => LANES.includes(z));
+      return lane ? [lane] : LANES.slice();
+    }
+    return LANES.includes(zone) ? [zone] : [];
   }
-  if (isOfficeZone(atk.zone)) return LANES.slice();
-  return LANES.includes(atk.zone) ? [atk.zone] : [];
+  if (isOfficeZone(zone)) return LANES.slice();
+  return LANES.includes(zone) ? [zone] : [];
 }
 
 function aiCardScore(card) {
@@ -106,6 +116,8 @@ function aiCardScore(card) {
   if (kw.defender) score += 3;
   if (kw.retired) score -= 4;
   if (kw.wearable) score += 4;
+  if (kw.augment) score += 3;
+  if (kw.giant) score += 4;
   if (/draw \d|draw a|gain \d+%|deal \d+ damage|heal \d+|token|\+1 jp/i.test(text)) score += 4;
   if (a.cantAttack && !kw.retired) score -= 3;
   return score;
@@ -125,6 +137,10 @@ function aiStep(state) {
     return { done: true, action: 'end' };
   }
   const safeLimit = p === 0 ? -state.gauge * 10 : state.gauge * 10;
+  if (safeLimit < 0) {
+    endTurn(state, false);
+    return { done: true, action: 'end' };
+  }
 
   // 1) Play cards
   const safe = [], crossing = [];
@@ -159,13 +175,13 @@ function aiStep(state) {
 
   // 2) Activate optional abilities — every clause resolves automatically
   if (mem.abilities < 6) {
-    const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
+    const own = allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
     for (const inst of own) {
       const card = getCard(inst.cardId);
       if (!card) continue;
-      const a = analyzeCard(card);
-      for (let ci = 0; ci < a.clauses.length; ci++) {
-        const cl = a.clauses[ci];
+      const cls = typeof effectiveClauses === 'function' ? effectiveClauses(state, inst) : analyzeCard(card).clauses;
+      for (let ci = 0; ci < cls.length; ci++) {
+        const cl = cls[ci];
         if (cl.trigger !== 'opt') continue;
         if (abilityUsesLeft(state, inst, cl) <= 0) continue;
         const ops = cl.ops || [];
@@ -190,24 +206,38 @@ function aiStep(state) {
 
   // 3) Attacks
   const attackers = allInPlay(state, p)
-    .filter(x => (LANES.includes(x.zone) || isOfficeZone(x.zone)) && canAttack(state, x))
+    .filter(x => (LANES.includes(effectiveZoneOf(state, x) || x.zone) || isOfficeZone(effectiveZoneOf(state, x) || x.zone)) && canAttack(state, x))
     .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+  const oppDeactivated = allInPlay(state, oppOf(p)).filter(x => !isAttachedZone(x.zone) && x.tapped);
   for (const atk of attackers) {
     if (state.winner !== null) return { done: true, action: 'gameover' };
     if (!canAttack(state, atk)) continue;
-    let bestLane = null, bestVal = -999;
+    let bestLane = null, bestVal = -999, bestTarget = null;
     for (const lane of aiAttackLanes(state, atk)) {
-      let pv;
-      try { pv = previewAttack(state, atk, lane); } catch (e) { continue; }
-      let val = -100;
-      if (pv.outcome === 'direct') val = 100 + pv.jpA * 2;
-      else if (pv.outcome === 'win') val = 60 + pv.jpD * 8;
-      else if (pv.outcome === 'tie') val = pv.jpD === 0 ? 5 : -20;
-      else if (pv.outcome === 'pickoff') val = 45 + pv.jpD;
-      if (val > bestVal) { bestVal = val; bestLane = lane; }
+      const tryOption = (targetUid) => {
+        let pv;
+        try {
+          const opts = targetUid ? { targetUid } : {};
+          pv = previewAttack(state, atk, lane, opts);
+        } catch (e) { return; }
+        let val = -100;
+        if (pv.outcome === 'direct') {
+          val = 100 + pv.jpA * 2 + (pv.pickoffs && pv.pickoffs.length ? pv.pickoffs.length * 8 : 0);
+        } else if (pv.outcome === 'win') val = 60 + pv.jpD * 8;
+        else if (pv.outcome === 'tie') val = pv.jpD === 0 ? 5 : -20;
+        else if (pv.outcome === 'pickoff') val = 45 + pv.jpD * 5;
+        if (val > bestVal) { bestVal = val; bestLane = lane; bestTarget = targetUid; }
+      };
+      tryOption(null);
+      if (oppDeactivated.length) {
+        const srcLanes = attackSourceLanes(state, atk, lane);
+        for (const t of oppDeactivated) {
+          if (targetInAttackPath(state, atk, srcLanes, t).ok) tryOption(t.uid);
+        }
+      }
     }
     if (bestLane && bestVal > 0) {
-      const res = resolveAttack(state, atk.uid, bestLane);
+      const res = resolveAttack(state, atk.uid, bestLane, bestTarget ? { targetUid: bestTarget } : {});
       if (res.ok) {
         mem.attacks++;
         return { done: false, action: 'attack', card: cardName(atk.cardId), lane: bestLane };
@@ -228,8 +258,10 @@ const FCGEngine = {
   createMatch, allInPlay, allInsts, findInstByUid, drawCards, gainPower, spendPower, healPlayer, damagePlayer,
   concede,
   playCard, destroyCard, resolveAttack, previewAttack, findBlocker, beginTurn, endTurn, mulligan,
-  activateAbility, abilityUsesLeft, getValidTargets,
+  activateAbility, abilityUsesLeft, getValidTargets, effectiveClauses, activeRelativePower,
+  targetInAttackPath, attackSourceLanes, augmentHostEligible, chooseAugmentHost, effectiveRuleText,
   parseOps, applyOp, executeOps, fireTriggers, autoResolveText, conditionHolds, requirementHolds, evalRequirementText, requirementText,
+  addCounterToInst, removeCounterFromInst,
   aiMulliganDecision, aiStep, aiAttackLanes,
   fmtSigned, fmtPct, gaugePct, pName, oppOf,
 };

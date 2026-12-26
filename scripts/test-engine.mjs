@@ -143,7 +143,7 @@ assert(st.players[1].slots.office && st.players[1].slots.office.uid === offTappe
 assert(st.players[1].slots.office2 === null || !st.players[1].slots.office2, 'office clash resolved');
 
 st = freshMatch();
-const atk4 = mkInst(st, attackerCard.id, 0, 'vent');
+const atk4 = mkInst(st, byExact('Golden Freddy').id, 0, 'vent');
 const offT4 = mkInst(st, byExact('Bonnie').id, 1, 'office', { tapped: true });
 const pick = E.resolveAttack(st, atk4.uid, 'vent', { targetUid: offT4.uid });
 assert(pick.ok && pick.outcome === 'pickoff', 'unprotected tapped Office card can be picked off');
@@ -563,6 +563,89 @@ const hBeforeAtk = st.players[0].hand.length;
 const badAtk = E.resolveAttack(st, atkDrawRes.inst.uid, 'leftHall', { targetUid: offTarget.uid });
 assert(!badAtk.ok && st.players[0].hand.length === hBeforeAtk && !atkDrawRes.inst.tapped, 'invalid target rejected before attack triggers/declaration');
 E.initCards(cards);
+
+// --- effective clauses: WITH VIRUS dual attack, cost, and twice-per-turn cap ---
+st = freshMatch();
+st.gauge = -5;
+const djMM = byName(/^DJ Music Man/);
+const djInst = mkInst(st, djMM.id, 0, 'leftHall', { enteredTurn: 0 });
+st.players[0].slots.vent = djInst;
+djInst.span = ['leftHall', 'vent'];
+djInst.counters.virus = 1;
+const dj1 = E.resolveAttack(st, djInst.uid, 'leftHall');
+assert(dj1.ok && dj1.outcome === 'direct' && djInst.flags.dualAttacks === 1, 'WITH VIRUS card attacks as two separate cards');
+assert(st.gauge === -4, 'WITH VIRUS attack pays 10% power');
+st.health = 0;
+const dj2 = E.resolveAttack(st, djInst.uid, 'leftHall');
+assert(dj2.ok && djInst.flags.dualAttacks === 2 && st.gauge === -3, 'WITH VIRUS card can attack a second time and pays 10% again');
+const dj3 = E.resolveAttack(st, djInst.uid, 'leftHall');
+assert(!dj3.ok && /already attacked twice/i.test(dj3.error || ''), 'WITH VIRUS third attack rejected');
+
+// --- Secret Code thresholds, Defenders, and cleanup when the Augment leaves ---
+st = freshMatch();
+st.gauge = -5;
+const gfInst = mkInst(st, byExact('Golden Freddy').id, 0, 'leftHall', { enteredTurn: 0 });
+st.players[0].hand = ['c0026'];
+const scPlay = E.playCard(st, 0, 0, 'attach', { targetUid: gfInst.uid });
+assert(scPlay.ok, 'Secret Code attaches to 5 JP host');
+assert(E.effectiveJp(st, gfInst) === 6 && E.getKeywords(st, gfInst).unstoppable, 'Secret Code +1 JP reaches 6 JP and grants Unstoppable');
+const defHost = mkInst(st, byExact('Withered Chica').id, 1, 'office', { enteredTurn: 0 });
+assert(E.findBlocker(st, gfInst, 'leftHall')?.inst.uid === defHost.uid, 'Unstoppable is still blockable by a Defender');
+E.destroyCard(st, scPlay.inst, { effect: true, byPlayer: 1 });
+assert(E.effectiveJp(st, gfInst) === 5 && !E.getKeywords(st, gfInst).unstoppable && !gfInst.flags.augmentUnstoppable, 'Secret Code removal restores JP and clears Unstoppable');
+const rfInst = mkInst(st, byExact('Retrograft Puppet "Master of The Withered & Toys Alike"').id, 0, 'vent', { enteredTurn: 0 });
+st.players[0].hand = ['c0026'];
+const sc2 = E.playCard(st, 0, st.players[0].hand.length - 1, 'attach', { targetUid: rfInst.uid });
+assert(sc2.ok && rfInst.flags.unblockable && E.findBlocker(st, rfInst, 'vent') === null, 'Secret Code makes an already Unstoppable 6+ JP card unblockable by anything');
+
+// --- Office blocking rules and Giant pickoffs ---
+st = freshMatch();
+st.gauge = -5;
+const attC = mkInst(st, byExact('Bonnie').id, 0, 'leftHall', { enteredTurn: 0 });
+const frontT = mkInst(st, byExact('Chica').id, 1, 'rightHall', { enteredTurn: 0, tapped: true });
+const officeB = mkInst(st, byExact('Toy Bonnie').id, 1, 'office', { enteredTurn: 0 });
+assert(E.findBlocker(st, attC, 'leftHall', { targetUid: frontT.uid }) === null, 'Office cannot step in to protect a deactivated front-row card');
+assert(E.findBlocker(st, attC, 'leftHall')?.inst.uid === officeB.uid, 'Office can block a direct attack down its lane');
+st.players[1].slots.rightHall = null;
+st.players[1].slots.office = null;
+const dread = mkInst(st, byName(/^Dreadbear/).id, 0, 'leftHall', { enteredTurn: 0 });
+st.players[0].slots.vent = dread;
+dread.span = ['leftHall', 'vent'];
+const frontTap = mkInst(st, byExact('Chica').id, 1, 'rightHall', { tapped: true });
+const officeTap = mkInst(st, byExact('Toy Bonnie').id, 1, 'office', { tapped: true });
+st.health = 0;
+const giantPickRes = E.resolveAttack(st, dread.uid, 'leftHall');
+assert(giantPickRes.ok && giantPickRes.outcome === 'direct' && st.health === 3, 'Unblocked Giant deals direct damage');
+assert(!st.players[1].slots.rightHall && !st.players[1].slots.office, 'Giant also hits deactivated cards in its two paths');
+
+// --- Chica's Voice Box negates a targeted opponent effect once per either turn ---
+st = freshMatch();
+st.gauge = -5;
+st.round = 1;
+const grFred = mkInst(st, byExact('Glamrock Freddy').id, 0, 'leftHall', { enteredTurn: 0 });
+const grHost = mkInst(st, byName(/^Glamrock Freddy$/).id, 0, 'vent', { enteredTurn: 0 });
+st.players[0].hand = ['c0411'];
+const cvb = E.playCard(st, 0, 0, 'attach', { targetUid: grHost.uid });
+assert(cvb.ok, "Chica's Voice Box attaches to a Glamrock host");
+st.players[0].slots.leftHall = null;
+const jpBeforeCvb = E.effectiveJp(st, grHost);
+E.executeOps(st, 1, [{ type: 'debuffTarget', n: 1 }], null, { targetUid: grHost.uid });
+assert(E.effectiveJp(st, grHost) === jpBeforeCvb && st.log.some(l => /pays 30% to negate the effect targeting Glamrock Freddy/i.test(l.text)), "Chica's Voice Box pays 30% to negate a targeted effect");
+E.executeOps(st, 1, [{ type: 'debuffTarget', n: 1 }], null, { targetUid: grHost.uid });
+assert(E.effectiveJp(st, grHost) === jpBeforeCvb - 1, "Chica's Voice Box cannot negate a second effect in the same round");
+
+// --- Nightmare Gas cohabitation ---
+st = freshMatch();
+st.gauge = -5;
+const humanInst = mkInst(st, byExact('Jeremy Fitzgerald').id, 0, 'leftHall', { enteredTurn: 0 });
+st.players[0].hand = ['c0655'];
+const ngPlay = E.playCard(st, 0, 0, 'attach', { targetUid: humanInst.uid });
+assert(ngPlay.ok, 'Nightmare Gas attaches to a Human');
+st.players[0].hand = [byExact('Nightmare Bonnie').id];
+const guestPlay = E.playCard(st, 0, 0, 'leftHall');
+assert(guestPlay.ok && humanInst.sharedGuests.length === 1 && humanInst.sharedGuests[0].uid === guestPlay.inst.uid, 'Nightmare card shares a slot with the Nightmare Gas host');
+E.destroyCard(st, humanInst, { effect: true, byPlayer: 1 });
+assert(st.players[0].slots.leftHall && st.players[0].slots.leftHall.uid === guestPlay.inst.uid, 'shared guest takes over the slot when the host leaves play');
 
 // --- AI turn loop ---
 const st2 = E.createMatch({ p1Deck: deck40, p2Deck: deck40, mode: 'ai', format: 'standard' });

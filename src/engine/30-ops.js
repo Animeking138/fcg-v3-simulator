@@ -7,6 +7,113 @@ const SOURCE_ONLY_TRIGGERS = new Set([
   'whenBlocking', 'whenFighting', 'agony', 'uponVirus', 'uponLight',
 ]);
 
+function parseGrantedClauses(text) {
+  const raw = String(text || '').replace(/\bANGOY\b/gi, 'AGONY');
+  const { clauses, passive } = splitClauses(raw);
+  const out = [];
+  const make = (cl) => {
+    const copy = Object.assign({}, cl);
+    copy.ops = parseOps(copy.text);
+    copy.scrap = /\bscrap this (?:card|character|one)\b/i.test(copy.text);
+    return copy;
+  };
+  if (passive && passive.trim()) {
+    const ptext = passive.trim();
+    if (!clauses.length) {
+      // Agony abilities without an explicit timing label are normally
+      // activated ("You may remove ... to ...") or continuous effects.
+      let trigger = 'agonyPassive';
+      let label = 'Agony (Passive)';
+      if (/^(?:you may|choose|remove|move|discard|pay|draw|deal|gain|heal|add|deactivate|reactivate|kill|play|place|take|flip)\b/i.test(ptext) ||
+          /\bto (?:reactivate|deal|gain|heal|draw|kill|play|move|add)\b/i.test(ptext)) {
+        trigger = 'opt';
+        label = 'Agony';
+      } else if (/^when\b/i.test(ptext)) {
+        if (/would be killed|is killed|killed\b/i.test(ptext)) trigger = 'whenKilled';
+        else if (/attacks?\b/i.test(ptext) && /blocks?\b/i.test(ptext)) trigger = 'afterAttacking';
+        else if (/attacks?\b/i.test(ptext)) trigger = 'whenAttacking';
+        else if (/blocks?\b/i.test(ptext)) trigger = 'whenBlocking';
+        else trigger = 'agonyPassive';
+        label = 'Agony (' + trigger + ')';
+      }
+      out.push(make({ trigger, label, text: ptext, uses: 1 }));
+    } else {
+      // Passive prefix attached to labelled trigger(s), e.g. "Cards have -1 JP
+      // while blocking this card's attacks. START OF YOUR TURN: ...".
+      out.push(make({ trigger: 'agonyPassive', label: 'Agony (Passive)', text: ptext, uses: 1 }));
+    }
+  }
+  for (const cl of clauses) out.push(make(cl));
+  return out;
+}
+
+/* All clauses a card copy currently has access to: its printed clauses plus
+   its own Agony body and Agony-granted abilities from cards in its STACK. */
+function effectiveClauses(state, inst) {
+  if (!inst) return [];
+  const card = getCard(inst.cardId);
+  const out = [];
+  const grantFromCard = (sourceCard, sourceUid, stackIndex) => {
+    if (!sourceCard) return;
+    const an = analyzeCard(sourceCard);
+    for (const cl of an.clauses) {
+      if (cl.trigger !== 'agony') continue;
+      for (const sub of parseGrantedClauses(cl.text)) {
+        sub.grantedBy = sourceCard.name;
+        sub.grantedFromUid = sourceUid || null;
+        sub.sourceCardId = sourceCard.id;
+        if (stackIndex != null) sub.grantedStackIndex = stackIndex;
+        out.push(sub);
+      }
+    }
+  };
+  if (card) {
+    const an = analyzeCard(card);
+    const augs = typeof attachedAugments === 'function' ? attachedAugments(inst) : [];
+    const cursedMask = augs.some(a => /You may change that effect to read/i.test((getCard(a.cardId) || {}).effect || ''));
+    let replacedOpt = false;
+    for (const cl of an.clauses) {
+      if (cl.trigger === 'agony') {
+        grantFromCard(card, inst.uid, null);
+      } else if (cursedMask && cl.trigger === 'opt' && !replacedOpt) {
+        // Cursed Freddy Mask: change that {Per Turn} effect to read
+        // "{Once Per Turn: Gain 10% Power}".
+        const sub = parseGrantedClauses('ONCE PER TURN: Gain 10% Power').find(x => x.trigger === 'opt');
+        if (sub) { sub.grantedBy = 'Cursed Freddy Mask'; sub.grantedFromUid = inst.uid; out.push(sub); replacedOpt = true; continue; }
+        out.push(Object.assign({}, cl));
+      } else {
+        out.push(Object.assign({}, cl));
+      }
+    }
+    // Attached AUGMENT cards can grant the host triggered/activated text
+    // (e.g. Roxy's Eyes: "That card gains this effect: WHEN ATTACKING: ...").
+    for (const a of augs) {
+      const ac = getCard(a.cardId);
+      const at = (ac && ac.effect) || '';
+      const gm = at.match(/gains this effect:\s*([^\n]+?)(?:\.(?:\s|$)|$)/i);
+      if (gm) {
+        for (const sub of parseGrantedClauses(gm[1])) {
+          sub.grantedBy = ac.name;
+          sub.grantedFromUid = a.uid;
+          out.push(sub);
+        }
+      }
+    }
+  }
+  const stackEntries = (Array.isArray(inst.stacks) && inst.stacks.length)
+    ? inst.stacks
+    : (Array.isArray(inst._frozenStackCards) ? inst._frozenStackCards : []);
+  if (stackEntries.length) {
+    stackEntries.forEach((entry, i) => {
+      const cid = typeof entry === 'string' ? entry : entry && entry.cardId;
+      const sc = getCard(cid);
+      if (sc) grantFromCard(sc, `${inst.uid}:stack:${i}`, i);
+    });
+  }
+  out.forEach((cl, i) => { cl._idx = i; });
+  return out;
+}
+
 function addCounterToInst(state, inst, name, n, max) {
   if (!inst || !n) return;
   const key = counterKey(name);
@@ -15,10 +122,20 @@ function addCounterToInst(state, inst, name, n, max) {
   let add = n;
   if (max != null && cur + add > max) add = Math.max(0, max - cur);
   if (!add) { addLog(state, `${cardName(inst.cardId)} is at its counter limit (${max}).`, 'counter'); return; }
-  inst.counters[key] = cur + add;
+  if (add < 0) {
+    inst.counters[key] = Math.max(0, cur + add);
+    addLog(state, `${cardName(inst.cardId)} loses ${-add} ${counterLabel(key)} counter (now ${inst.counters[key]}).`, 'counter');
+    return;
+  }
+  // Add one at a time so UPON_VIRUS / UPON_LIGHT triggers fire every time a
+  // counter is added while the continuous WITH_* clause requires count >= 1.
+  for (let i = 0; i < add; i++) {
+    inst.counters[key] = (inst.counters[key] || 0) + 1;
+    if (key === 'virus') fireTriggers(state, inst.owner, 'uponVirus', inst);
+    else if (key === 'light') fireTriggers(state, inst.owner, 'uponLight', inst);
+    if (state.winner !== null) break;
+  }
   addLog(state, `${cardName(inst.cardId)} gains ${add} ${counterLabel(key)} counter${Math.abs(add) === 1 ? '' : 's'} (now ${inst.counters[key]}).`, 'counter');
-  if (key === 'virus' && add > 0) fireTriggers(state, inst.owner, 'uponVirus', inst);
-  if (key === 'light' && add > 0) fireTriggers(state, inst.owner, 'uponLight', inst);
 }
 
 function removeCounterFromInst(state, inst, name, n = 1) {
@@ -47,8 +164,8 @@ function removeCounterFromInst(state, inst, name, n = 1) {
 
 function autoPickTarget(state, p, op, sourceInst) {
   const opp = oppOf(p);
-  const oppCards = allInPlay(state, opp).filter(x => x.zone !== 'wearable');
-  const ownCards = allInPlay(state, p).filter(x => x.zone !== 'wearable');
+  const oppCards = allInPlay(state, opp).filter(x => !isAttachedZone(x.zone));
+  const ownCards = allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
   const desc = arr => arr.slice().sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
   const asc = arr => arr.slice().sort((a, b) => effectiveJp(state, a) - effectiveJp(state, b));
   const pick = (arr, filter) => {
@@ -100,11 +217,13 @@ function openZoneFor(state, p, card, excludeZone) {
   const a = analyzeCard(card);
   if (allowed.includes('persistent')) return 'persistent';
   if (allowed.includes('attach')) {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && x.uid && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'));
+    if (a.keywords.augment) return chooseAugmentHost(state, p, card) ? 'attach' : null;
+    const hosts = allInPlay(state, p).filter(x => !isAttachedZone(x.zone) && x.zone !== 'persistent' && x.uid && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'));
     return hosts.length ? 'attach' : null;
   }
   for (const z of LANES) {
-    if (!allowed.includes(z) || pl.slots[z] || z === excludeZone) continue;
+    if (!allowed.includes(z) || z === excludeZone) continue;
+    if (pl.slots[z] && (!shareHostForCard(state, p, card, z) || a.keywords.giant)) continue;
     if (a.keywords.giant) {
       const partner = (ADJACENT_LANES[z] || []).find(az => !pl.slots[az] && az !== excludeZone);
       if (!partner) continue;
@@ -112,7 +231,8 @@ function openZoneFor(state, p, card, excludeZone) {
     return z;
   }
   for (const z of OFFICE_ZONES) {
-    if (!allowed.includes(z) || pl.slots[z] || z === excludeZone) continue;
+    if (!allowed.includes(z) || z === excludeZone) continue;
+    if (pl.slots[z] && (!shareHostForCard(state, p, card, z) || a.keywords.giant)) continue;
     if (a.keywords.giant) {
       const other = z === 'office' ? 'office2' : 'office';
       if (pl.slots[other] || other === excludeZone) continue;
@@ -132,7 +252,7 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
   const a = analyzeCard(card);
   if (zone !== 'attach' && zone !== 'persistent' && zone !== 'offMap') {
     const allowed = allowedZones(card);
-    let zoneOk = allowed.includes(zone) && !pl.slots[zone];
+    let zoneOk = allowed.includes(zone) && (!pl.slots[zone] || (shareHostForCard(state, p, card, zone) && !a.keywords.giant));
     if (zoneOk && a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone))) {
       if (LANES.includes(zone)) zoneOk = !!(ADJACENT_LANES[zone] || []).find(az => !pl.slots[az]);
       else zoneOk = !pl.slots[zone === 'office' ? 'office2' : 'office'];
@@ -142,14 +262,22 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
   }
   const inst = createInst(state, cardId, p, zone);
   let host = null;
+  const shareHost = (zone !== 'attach' && zone !== 'persistent' && zone !== 'offMap') ? shareHostForCard(state, p, card, zone) : null;
   if (zone === 'attach') {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
-      .sort((a2, b2) => effectiveJp(state, b2) - effectiveJp(state, a2));
-    host = hosts[0];
+    if (a.keywords.augment) {
+      host = chooseAugmentHost(state, p, card);
+    } else {
+      const hosts = allInPlay(state, p).filter(x => !isAttachedZone(x.zone) && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
+        .sort((a2, b2) => effectiveJp(state, b2) - effectiveJp(state, a2));
+      host = hosts[0] || null;
+    }
     if (!host) return null;
-    inst.zone = 'wearable';
+    inst.zone = a.keywords.augment ? 'augment' : 'wearable';
     inst.hostUid = host.uid;
+    inst.hostOwner = host.owner;
     host.wearables.push(inst);
+  } else if (shareHost) {
+    setupSharedGuest(state, shareHost, inst);
   } else {
     placeInst(state, p, inst, zone);
     if (a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone))) {
@@ -172,6 +300,13 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
   addLog(state, `${pl.name} plays ${card.name} to ${ZONE_LABEL[inst.zone] || 'the map'} for ${cost}% power.`, 'card');
   applyBizarreOnPlay(state, p, card, a);
   fireTriggers(state, p, 'whenPlayed', inst);
+  if (a.keywords.augment && state.winner === null) {
+    if (typeof resolveAugmentAttach === 'function') {
+      resolveAugmentAttach(state, p, inst, host);
+    } else if (a.ops && a.ops.length) {
+      executeOps(state, p, a.ops, inst, { targetUid: host ? host.uid : null, augmentHostUid: host ? host.uid : null });
+    }
+  }
   // One-shot Customizations resolve and move to Scrap.
   if (isOneShotCustomization(card) && state.winner === null) {
     if (a.ops && a.ops.length) executeOps(state, p, a.ops, inst, {});
@@ -234,6 +369,8 @@ function bounceInst(state, inst) {
   if (!inst) return;
   const cid = inst.cardId;
   const owner = inst.owner;
+  flushStacks(state, inst, 'hand');
+  if (typeof detachAttachmentsOnLeave === 'function') detachAttachmentsOnLeave(state, inst);
   removeInstFromPlay(state, inst);
   state.players[owner].hand.push(cid);
   addLog(state, `${cardName(cid)} returns to ${pName(state, owner)}'s hand.`, 'salvage');
@@ -287,8 +424,8 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     }
     return autoPickTarget(state, p, op, sourceInst);
   };
-  const ownCards = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
-  const oppCards = () => allInPlay(state, opp).filter(x => x.zone !== 'wearable');
+  const ownCards = () => allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
+  const oppCards = () => allInPlay(state, opp).filter(x => !isAttachedZone(x.zone));
   const scopedList = (scope, filter) => {
     let list;
     if (scope === 'allOpp' || scope === 'opp') list = oppCards();
@@ -301,6 +438,18 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     if (filter) list = list.filter(x => matchesFilter(state, x, filter));
     return list;
   };
+
+  // Chica's Voice Box: a single-target effect from an opponent targeting the
+  // augmented card is negated automatically by paying 30% (once per either
+  // turn). destroyCard() applies the same protection with its own guard.
+  const CHICA_TARGET_OPS = new Set(['debuffTarget', 'deactivateTarget', 'destroyTarget', 'bounceTarget', 'moveTarget', 'addCounter', 'removeCounter', 'buffTarget', 'reactivateTarget']);
+  if (CHICA_TARGET_OPS.has(op.type) && typeof tryNegateChicaVoiceBox === 'function') {
+    const scope = op.scope || 'target';
+    if (scope === 'target' || scope === 'opp' || scope === 'own' || scope === 'self') {
+      const t = targetInst();
+      if (t && t.owner !== p && tryNegateChicaVoiceBox(state, t, p)) return;
+    }
+  }
 
   switch (op.type) {
     case 'draw': drawCards(state, p, op.n); break;
@@ -402,15 +551,15 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     case 'moveCounter': {
       const from = sourceInst || allInsts(state).find(x => Object.values(x.counters || {}).some(v => v > 0));
       if (!from) break;
-      const others = allInsts(state).filter(x => x !== from && x.zone !== 'wearable');
+      const others = allInsts(state).filter(x => x !== from && !isAttachedZone(x.zone));
       const to = others[0] || from;
       const key = op.name ? counterKey(op.name) : '';
       const srcKey = key && (from.counters[key] || 0) > 0 ? key : Object.keys(from.counters || {}).find(k => from.counters[k] > 0);
       if (srcKey) {
-        from.counters[srcKey] = Math.max(0, from.counters[srcKey] - op.n);
-        to.counters = to.counters || {};
-        to.counters[srcKey] = (to.counters[srcKey] || 0) + op.n;
-        addLog(state, `${label}: moves ${op.n} ${counterLabel(srcKey)} counter to ${cardName(to.cardId)}.`, 'counter');
+        const moved = Math.min(op.n, from.counters[srcKey] || 0);
+        from.counters[srcKey] = Math.max(0, from.counters[srcKey] - moved);
+        addCounterToInst(state, to, srcKey, moved);
+        addLog(state, `${label}: moves ${moved} ${counterLabel(srcKey)} counter to ${cardName(to.cardId)}.`, 'counter');
       } else if ((from.jpCounters || 0) > 0) {
         from.jpCounters -= op.n;
         to.jpCounters = (to.jpCounters || 0) + op.n;
@@ -419,30 +568,54 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       break;
     }
     case 'deactivateSelf':
-      if (sourceInst) { sourceInst.tapped = true; addLog(state, `${cardName(sourceInst.cardId)} deactivates.`, 'tap'); }
+      if (sourceInst) {
+        sourceInst.tapped = true;
+        addLog(state, `${cardName(sourceInst.cardId)} deactivates.`, 'tap');
+        if (typeof onCardDeactivated === 'function') onCardDeactivated(state, sourceInst);
+      }
       break;
     case 'reactivateSelf':
-      if (sourceInst) { sourceInst.tapped = false; addLog(state, `${cardName(sourceInst.cardId)} reactivates.`, 'ready'); }
+      if (sourceInst) {
+        sourceInst.tapped = false;
+        addLog(state, `${cardName(sourceInst.cardId)} reactivates.`, 'ready');
+        if (typeof onCardReactivated === 'function') onCardReactivated(state, sourceInst);
+      }
       break;
     case 'deactivateTarget': {
       const t = targetInst();
-      if (t) { t.tapped = true; addLog(state, `${cardName(t.cardId)} is deactivated.`, 'tap'); }
+      if (t) {
+        const wasTapped = t.tapped;
+        t.tapped = true;
+        addLog(state, `${cardName(t.cardId)} is deactivated.`, 'tap');
+        if (!wasTapped && typeof onCardDeactivated === 'function') onCardDeactivated(state, t);
+      }
       break;
     }
     case 'reactivateTarget': {
       const t = targetInst();
-      if (t) { t.tapped = false; addLog(state, `${cardName(t.cardId)} is reactivated.`, 'ready'); }
+      if (t) {
+        t.tapped = false;
+        addLog(state, `${cardName(t.cardId)} is reactivated.`, 'ready');
+        if (typeof onCardReactivated === 'function') onCardReactivated(state, t);
+      }
       break;
     }
     case 'deactivateAll': {
       const list = scopedList(op.scope, op.filter);
-      for (const x of list) x.tapped = true;
+      for (const x of list) {
+        const wasTapped = x.tapped;
+        x.tapped = true;
+        if (!wasTapped && typeof onCardDeactivated === 'function') onCardDeactivated(state, x);
+      }
       addLog(state, `${label}: ${list.length} card(s) deactivated.`, 'tap');
       break;
     }
     case 'reactivateAll': {
       const list = scopedList(op.scope, op.filter);
-      for (const x of list) x.tapped = false;
+      for (const x of list) {
+        x.tapped = false;
+        if (typeof onCardReactivated === 'function') onCardReactivated(state, x);
+      }
       addLog(state, `${label}: ${list.length} card(s) reactivated.`, 'ready');
       break;
     }
@@ -451,13 +624,13 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       break;
     case 'destroyTarget': {
       const t = targetInst();
-      if (t) destroyCard(state, t, { effect: true, byPlayer: p });
+      if (t) destroyCard(state, t, { effect: true, byPlayer: p, killer: sourceInst || null });
       else addLog(state, `${label}: no valid target to destroy.`, 'info');
       break;
     }
     case 'destroyAll': {
       const list = scopedList(op.scope, op.filter).slice();
-      for (const x of list) { if (state.winner === null) destroyCard(state, x, { effect: true, byPlayer: p }); }
+      for (const x of list) { if (state.winner === null) destroyCard(state, x, { effect: true, byPlayer: p, killer: sourceInst || null }); }
       break;
     }
     case 'discard': {
@@ -503,6 +676,15 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       const top = pl.deck.splice(pl.deck.length - n, n).reverse();
       pl.deck.unshift(...top);
       addLog(state, `${pl.name} reveals ${top.map(c => cardName(c)).join(', ')} and Archives ${n === 1 ? 'it' : 'them'} to the bottom of the deck.`, 'archive');
+      break;
+    }
+    case 'revealBothDecks': {
+      const names = [0, 1].map(q => {
+        const qpl = state.players[q];
+        const top = qpl && qpl.deck.length ? getCard(qpl.deck[qpl.deck.length - 1]) : null;
+        return top ? top.name : 'nothing';
+      });
+      addLog(state, `${pl.name} reveals the top card of both decks (${pName(state, 0)}: ${names[0]}; ${pName(state, 1)}: ${names[1]}) and keeps both on top.`, 'archive');
       break;
     }
     case 'reveal': {
@@ -593,6 +775,8 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       state._chainRetrieved[key] = true;
       const cid = sourceInst.cardId;
       const owner = sourceInst.owner;
+      flushStacks(state, sourceInst, 'hand');
+      detachAttachmentsOnLeave(state, sourceInst);
       removeInstFromPlay(state, sourceInst);
       state.players[owner].hand.push(cid);
       addLog(state, `${cardName(cid)} returns to ${pName(state, owner)}'s hand.`, 'salvage');
@@ -602,6 +786,8 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       if (!sourceInst) break;
       const cid = sourceInst.cardId;
       const owner = sourceInst.owner;
+      flushStacks(state, sourceInst, 'deckBottom');
+      detachAttachmentsOnLeave(state, sourceInst);
       removeInstFromPlay(state, sourceInst);
       state.players[owner].deck.unshift(cid);
       addLog(state, `${cardName(cid)} returns to the bottom of ${pName(state, owner)}'s deck.`, 'archive');
@@ -698,10 +884,17 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     }
     case 'discardFromStack': {
       if (!sourceInst || !sourceInst.stacks || !sourceInst.stacks.length) break;
-      const popped = sourceInst.stacks.pop();
-      const cid = typeof popped === 'string' ? popped : popped.cardId;
-      state.players[sourceInst.owner].discard.push(cid);
-      addLog(state, `${cardName(cid)} is discarded from ${cardName(sourceInst.cardId)}'s stack.`, 'discard');
+      const count = Math.min(op.n || 1, sourceInst.stacks.length);
+      for (let i = 0; i < count; i++) {
+        const popped = sourceInst.stacks.pop();
+        const cid = typeof popped === 'string' ? popped : popped.cardId;
+        if (getCard(cid) && getCard(cid).token) {
+          addLog(state, `Token ${cardName(cid)} is removed from ${cardName(sourceInst.cardId)}'s stack.`, 'kill');
+          continue;
+        }
+        state.players[sourceInst.owner].discard.push(cid);
+        addLog(state, `${cardName(cid)} is removed from ${cardName(sourceInst.cardId)}'s stack to Scrap.`, 'discard');
+      }
       break;
     }
     case 'grantKeyword': {
@@ -732,14 +925,19 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     case 'negate':
       addLog(state, `${label}: effect negated / prevented.`, 'trigger');
       break;
-    case 'augment':
-      addLog(state, `${label}: card is augmented.`, 'buff');
+    case 'augment': {
+      const t = targetInst();
+      addLog(state, `${label}: ${t ? cardName(t.cardId) : 'card'} is augmented.`, 'buff');
       break;
+    }
     case 'flipSelf':
       addLog(state, `${label}: flips over.`, 'trigger');
       break;
     case 'enterTapped':
-      if (sourceInst) sourceInst.tapped = true;
+      if (sourceInst) {
+        sourceInst.tapped = true;
+        if (typeof onCardDeactivated === 'function') onCardDeactivated(state, sourceInst);
+      }
       break;
     case 'skipReady':
       if (sourceInst) { sourceInst.flags = sourceInst.flags || {}; sourceInst.flags.skipReady = true; }
@@ -816,15 +1014,15 @@ function fireTriggers(state, p, triggerName, sourceInst, ctx = {}) {
       if (state.winner !== null) break;
       const card = getCard(inst.cardId);
       if (!card) continue;
-      const a = analyzeCard(card);
-      const list = (a.triggers && a.triggers[triggerName]) || [];
+      const list = effectiveClauses(state, inst).filter(cl => cl.trigger === triggerName);
       if (!list.length) continue;
       const owner = inst.owner != null ? inst.owner : p;
       for (const cl of list) {
         if (state.winner !== null) break;
-        const key = `${inst.uid}:${triggerName}:${state.turnSerial}`;
+        const key = `${inst.uid}:${triggerName}:${cl._idx != null ? cl._idx : 0}:${state.turnSerial}`;
         state.triggerCounts[key] = (state.triggerCounts[key] || 0) + 1;
-        if (state.triggerCounts[key] > 4) {
+        const cap = (triggerName === 'uponVirus' || triggerName === 'uponLight') ? 50 : 8;
+        if (state.triggerCounts[key] > cap) {
           addLog(state, `[Anti-Recursion] Blocked repeated ${cl.label} trigger on ${card.name}.`, 'anti');
           continue;
         }

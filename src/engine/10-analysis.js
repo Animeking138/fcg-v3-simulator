@@ -33,6 +33,22 @@ const LABEL_DEFS = [
   { pattern: 'AGONY\\s*:', trigger: 'agony', label: 'Agony' },
   { pattern: 'REQUIREMENT\\s*:', trigger: 'requirement', label: 'Requirement' },
 ];
+
+/* Locate the AGONY ability marker (tolerating typo variants such as ANGOY and
+   a parenthetical reminder before the colon), ignoring filter text like
+   {AGONY:}. Everything after that marker is the Agony body granted to the
+   Master of the stack. */
+function findAgonyMarker(text) {
+  const s = String(text || '');
+  const re = /\b(?:AGONY|ANGOY)\s*(?:\([^)]*\))?\s*:+/gi;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const before = m.index > 0 ? s[m.index - 1] : '';
+    if (before === '{' || before === '[' || before === '"' || before === "'") continue;
+    return { index: m.index, end: m.index + m[0].length };
+  }
+  return null;
+}
 const LABEL_RE = new RegExp('(' + LABEL_DEFS.map(d => d.pattern).join('|') + ')', 'gi');
 
 function splitClauses(text) {
@@ -42,6 +58,10 @@ function splitClauses(text) {
   let m;
   while ((m = LABEL_RE.exec(text)) !== null) {
     const matched = m[0];
+    // Ignore filter references such as {AGONY:} or {Defender} prose. A timing
+    // label is only a label when it is not wrapped in quotes/braces/brackets.
+    const prev = m.index > 0 ? text[m.index - 1] : '';
+    if (prev === '{' || prev === '[' || prev === '"' || prev === "'") continue;
     let def = null;
     for (const d of LABEL_DEFS) {
       const r = new RegExp('^' + d.pattern + '$', 'i');
@@ -170,7 +190,7 @@ function detectKeywords(card, text) {
   const kw = {
     aggressive: false, unstoppable: false, retired: false, defender: false,
     persistent: false, archive: false, bizarre: false, scrap: false,
-    agony: false, giant: false, hoax: false, wearable: false,
+    agony: false, giant: false, hoax: false, wearable: false, augment: false,
   };
   kw.aggressive = /(^|\n)\s*aggressive\b/i.test(text) || /aggressive\s*\(this card (?:can|may) attack/i.test(text);
   kw.unstoppable = /(^|\n)\s*unstoppable\b/i.test(text) || /unstoppable\s*\(this card can't be blocked/i.test(text);
@@ -187,6 +207,7 @@ function detectKeywords(card, text) {
   kw.giant = /(^|[.,\n]\s*)giant\b/i.test(plainText);
   kw.hoax = /\bhoax\b/i.test(text);
   kw.wearable = /costume/i.test(card.type || '') || /\bworn by\b|\bwearable\b/i.test(text);
+  kw.augment = /\baugment\b/i.test(text);
   return kw;
 }
 
@@ -197,7 +218,20 @@ function analyzeCard(card) {
   if (ANALYSIS_CACHE.has(card.id)) return ANALYSIS_CACHE.get(card.id);
   const text = String(card.effect || '').replace(/\r/g, '');
   const keywords = detectKeywords(card, text);
-  const { clauses, passive } = splitClauses(text);
+  const marker = findAgonyMarker(text);
+  const activeText = marker ? text.slice(0, marker.index) : text;
+  const agonyBody = marker
+    ? text.slice(marker.end).replace(/\b(?:AGONY|ANGOY)\s*(?:\([^)]*\))?\s*:+/gi, '').trim()
+    : '';
+  const { clauses, passive } = splitClauses(activeText);
+  if (agonyBody) {
+    const agonyClause = {
+      trigger: 'agony', label: 'Agony', uses: 1,
+      text: agonyBody, ops: parseOps(agonyBody),
+    };
+    agonyClause._idx = clauses.length;
+    clauses.push(agonyClause);
+  }
   const triggers = {
     whenPlayed: [], whenKilled: [], startTurn: [], startTurnAny: [], startOpponentTurn: [],
     endTurn: [], endTurnAny: [], opt: [], scrap: [], uponVirus: [], uponLight: [],
@@ -247,14 +281,16 @@ function isCustomizationCard(card) {
 
 function isOneShotCustomization(card) {
   if (!isCustomizationCard(card)) return false;
-  return !analyzeCard(card).keywords.persistent;
+  const a = analyzeCard(card);
+  if (a.keywords.augment) return false;
+  return !a.keywords.persistent;
 }
 
 function allowedZones(card) {
   if (!card) return [];
   const type = card.type || '';
   const a = analyzeCard(card);
-  if (/costume/i.test(type) || a.keywords.wearable || /\bcan be WORN by\b/i.test(card.effect || '') ||
+  if (a.keywords.augment || /costume/i.test(type) || a.keywords.wearable || /\bcan be WORN by\b/i.test(card.effect || '') ||
       /must be played on a card that can(?: it can)? WEAR/i.test(card.effect || '')) return ['attach'];
   if (isCustomizationCard(card) || (a.keywords.persistent && card.jp == null)) return ['persistent'];
   const raw = String(card.map || '').toLowerCase();
@@ -288,15 +324,21 @@ function allowedZones(card) {
 function canAttack(state, inst, opts = {}) {
   if (!inst || state.phase !== 'playing' || state.winner !== null) return false;
   if (inst.owner !== state.active) return false;
-  if (inst.tapped) return false;
+  const dual = typeof withVirusDualActive === 'function' && withVirusDualActive(state, inst);
+  if (inst.tapped && !dual) return false;
+  if (dual) {
+    const used = inst.flags && inst.flags.dualAttacksTurn === state.turnSerial ? (inst.flags.dualAttacks || 0) : 0;
+    if (used >= 2) return false;
+  }
   const zone = effectiveZoneOf(state, inst);
   if (!LANES.includes(zone) && !isOfficeZone(zone)) return false;
   const card = getCard(inst.cardId);
   if (!card) return false;
   const a = analyzeCard(card);
   const kw = getKeywords(state, inst);
-  const text = card.effect || '';
+  const text = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, inst) : (card.effect || '');
   if (kw.retired && !opts.ignoreRetired) return false;
+  if (inst.flags && inst.flags.frostedLocked) return false;
   if (inst.flags && inst.flags.cantAttack && !opts.ignoreRetired) return false;
   if (a.cantAttack && !opts.ignoreRetired) return false;
   if (/\b(?:this card|it) won't attack\b/i.test(text)) return false;
@@ -304,14 +346,14 @@ function canAttack(state, inst, opts = {}) {
   if (/can't attack or block normally/i.test(text) && !opts.ignoreRetired) return false;
   if (inst.enteredTurn === state.turnSerial && !kw.aggressive) return false;
   const hasVirus = ((inst.counters || {}).virus || 0) > 0;
-  const isWorn = inst.zone === 'wearable' || !!(inst.wearables && inst.wearables.length);
+  const isWorn = inst.zone === 'wearable' || !!outerWearable(inst);
   if (/can't attack unless (?:it being WORN or )?has a Virus/i.test(text) && !(hasVirus || isWorn)) return false;
   if (/can't attack unless (?:it being )?WORN/i.test(text) && !isWorn) return false;
   if (/this card can only attack if it has a "Virus" counter/i.test(text) && !hasVirus) return false;
   if (/This card has two modes- "Lights On" & "Lights Off"/i.test(text) && inst.flags && inst.flags.lightsOff === false) return false;
   const opp = state.players[oppOf(inst.owner)];
   if (/can't (?:block or )?attack if there are less then 2 card on your opponent's map/i.test(text)) {
-    const n = allInPlay(state, oppOf(inst.owner)).filter(x => x.zone !== 'wearable').length;
+    const n = allInPlay(state, oppOf(inst.owner)).filter(x => !isAttachedZone(x.zone)).length;
     if (n < 2) return false;
   }
   if (/can't attack unless there's a deactivated card in your opponent's office/i.test(text)) {
@@ -327,8 +369,11 @@ function canAttack(state, inst, opts = {}) {
     const pathBlocked = (lane) => {
       const z = OPPOSING_LANE[lane] || lane;
       const front = opp.slots[z];
-      if (laneBlockerFor(state, front)) return true;
-      return OFFICE_ZONES.some(o => laneBlockerFor(state, opp.slots[o]));
+      if (typeof laneBlockerFor === 'function' ? laneBlockerFor(state, front) : (front && !front.tapped)) return true;
+      return OFFICE_ZONES.some(o => {
+        const s = opp.slots[o];
+        return typeof laneBlockerFor === 'function' ? laneBlockerFor(state, s) : (s && !s.tapped);
+      });
     };
     if (isOfficeZone(zone)) {
       if (!LANES.some(lane => !pathBlocked(lane))) return false;

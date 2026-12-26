@@ -40,7 +40,9 @@ function matchesFilter(state, inst, filter) {
   if (!filter) return true;
   const c = getCard(inst.cardId) || {};
   const aliases = typeof cardAliases === 'function' ? cardAliases(c) : [];
-  const hay = [c.name || '', c.type || '', c.design || '', ...(typeof cardTraits === 'function' ? cardTraits(c) : []), ...aliases].join(' ').toLowerCase();
+  const aug = typeof augmentHostProfile === 'function' ? augmentHostProfile(inst) : { names: [], traits: [], designs: [], replaceDesign: null };
+  const design = aug.replaceDesign || c.design || '';
+  const hay = [c.name || '', c.type || '', design, ...(typeof cardTraits === 'function' ? cardTraits(c) : []), ...aliases, ...(aug.names || []), ...(aug.traits || []), ...(aug.designs || [])].join(' ').toLowerCase();
   const effectHay = String(c.effect || '').toLowerCase();
   const textWordHit = w => FILTER_TEXT_WORDS.has(w) && effectHay.includes(w);
   const alts = filterAlternatives(filter);
@@ -60,10 +62,10 @@ function evalCondBody(state, p, body, sourceInst) {
   if (!b) return true;
   const power = powerOf(state, p);
   let m;
-  const ownInPlay = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
-  const oppInPlay = () => allInPlay(state, oppOf(p)).filter(x => x.zone !== 'wearable');
+  const ownInPlay = () => allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
+  const oppInPlay = () => allInPlay(state, oppOf(p)).filter(x => !isAttachedZone(x.zone));
   const handCards = () => (state.players[p].hand || []).map(id => ({ cardId: id }));
-  const allCardsInPlay = () => allInsts(state).filter(x => x.zone !== 'wearable');
+  const allCardsInPlay = () => allInsts(state).filter(x => !isAttachedZone(x.zone));
 
   // Explicit "no cards ..." conditions (these contain 'no' instead of a negated verb).
   if (/\b(?:have|has|there (?:are|is))\s+no\b|^\s*no\s+(?:cards?|characters?)\b/.test(b)) {
@@ -245,17 +247,17 @@ function evalCondBody(state, p, body, sourceInst) {
     return /fewer|less/.test(m[0]) ? state.players[p].deck.length <= parseInt(m[1], 10) : state.players[p].deck.length >= parseInt(m[1], 10);
   }
   if (/\bcards?\s+in\s+(?:your\s+|the\s+)?deck\b/.test(b)) return state.players[p].deck.length > 0;
-  if (/\bonly one other card on the map/i.test(b)) return allInsts(state).filter(x => x.zone !== 'wearable').length === 2;
-  if (/\bonly one other\b/.test(b) && /card/.test(b)) return allInsts(state).filter(x => x.zone !== 'wearable').length <= 2;
+  if (/\bonly one other card on the map/i.test(b)) return allInsts(state).filter(x => !isAttachedZone(x.zone)).length === 2;
+  if (/\bonly one other\b/.test(b) && /card/.test(b)) return allInsts(state).filter(x => !isAttachedZone(x.zone)).length <= 2;
   if ((m = b.match(/(\d+)\s*(?:or more\s*)?(?:non-?token\s*)?cards?\s+on the map\s+with\s+(\d+)\s+or more\s+"?(\w+)"?\s*counters?/))) {
     const key = counterKey(m[3]);
-    const count = allInsts(state).filter(x => x.zone !== 'wearable' && ((x.counters || {})[key] || 0) >= parseInt(m[2], 10)).length;
+    const count = allInsts(state).filter(x => !isAttachedZone(x.zone) && ((x.counters || {})[key] || 0) >= parseInt(m[2], 10)).length;
     return count >= parseInt(m[1], 10);
   }
 
   // "N <filters> cards in play" (e.g. "4 Nightmare, Child, or Spirit cards in play")
   if ((m = b.match(/(\d+)\s*(?:or more\s*)?(?:unique\s+)?(.+?)\s+cards?\s+(?:in play|on (?:your|the) (?:map|side))/))) {
-    const poolList = allInsts(state).filter(x => x.zone !== 'wearable');
+    const poolList = allInsts(state).filter(x => !isAttachedZone(x.zone));
     const count = poolList.filter(x => matchesFilter(state, x, m[2])).length;
     if (count >= parseInt(m[1], 10)) return true;
     return false;
@@ -360,8 +362,8 @@ function evalRequirementText(state, p, text, card, opts = {}) {
   const oppP = oppOf(p);
   const power = powerOf(state, p);
   const handIds = () => pl.hand.filter((_, i) => i !== opts.handIndex);
-  const ownPlay = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
-  const allPlay = () => allInsts(state).filter(x => x.zone !== 'wearable');
+  const ownPlay = () => allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
+  const allPlay = () => allInsts(state).filter(x => !isAttachedZone(x.zone));
   const cardOf = x => getCard(x.cardId) || {};
   const decodedCardText = c => String((c && c.effect) || '').replace(/\{[^}]*\}/g, ' ');
   const handMatch = f => handIds().some(cid => matchesFilter(state, { cardId: cid }, f));
@@ -691,10 +693,10 @@ function countEntities(state, p, phrase, sourceInst) {
   }
   if (/\bdamage\b/.test(b)) return Math.max(0, Math.abs(state.health));
   if (/\b(?:other )?cards? (?:you control|on your map|on your side)\b/.test(b)) {
-    return Math.max(0, allInPlay(state, p).filter(x => x.zone !== 'wearable').length - (/other/.test(b) ? 1 : 0));
+    return Math.max(0, allInPlay(state, p).filter(x => !isAttachedZone(x.zone)).length - (/other/.test(b) ? 1 : 0));
   }
-  if (/\bcards? in play\b|\bon the map\b/.test(b)) return allInsts(state).filter(x => x.zone !== 'wearable').length;
-  if (/\bcards?\b/.test(b)) return allInPlay(state, p).filter(x => x.zone !== 'wearable').length;
+  if (/\bcards? in play\b|\bon the map\b/.test(b)) return allInsts(state).filter(x => !isAttachedZone(x.zone)).length;
+  if (/\bcards?\b/.test(b)) return allInPlay(state, p).filter(x => !isAttachedZone(x.zone)).length;
   return 1;
 }
 
@@ -828,6 +830,16 @@ function autoResolveText(state, p, text, sourceInst, ctx = {}) {
   const t = normText(raw);
   if (!t) return;
   const label = ctx.label || (sourceInst ? cardName(sourceInst.cardId) : pName(state, p));
+
+  if (/reveal the top card of both des[ck]/i.test(t)) {
+    const names = [0, 1].map(q => {
+      const pl = state.players[q];
+      const top = pl && pl.deck.length ? getCard(pl.deck[pl.deck.length - 1]) : null;
+      return top ? top.name : 'nothing';
+    });
+    addLog(state, `${label}: reveals the top card of both decks (${pName(state, 0)}: ${names[0]}; ${pName(state, 1)}: ${names[1]}) and keeps both on top.`, 'archive');
+    return;
+  }
 
   if (/\bflip(?:s|ping)? (?:a )?coin\b/i.test(t)) { resolveCoin(state, p, t, sourceInst, ctx, label); return; }
   if (/(^|\s)\*/.test(raw) || /\bchoose one of the following\b/i.test(t) || /\bchoose one\s*:/i.test(t)) { resolveChoice(state, p, raw, sourceInst, ctx, label); return; }

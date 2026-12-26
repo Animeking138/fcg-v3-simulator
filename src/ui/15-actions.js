@@ -308,11 +308,13 @@ function handleInstClick(inst, zoneEl) {
     const card = E.getCard(ui.sel.cardId);
     const allowed = E.allowedZones(card);
     if (allowed.includes('attach')) {
-      if (inst.owner === state.active && inst.zone !== 'wearable') {
+      if (handAttachAllowed(inst, card)) {
         tryPlayFromHand(ui.sel.index, 'attach', inst.uid);
         return;
       }
-      toast('Choose one of your own characters to wear this Costume.');
+      const isAug = E.analyzeCard(card).keywords.augment;
+      toast(isAug ? 'Choose a qualifying host card for this Augment.' : 'Choose one of your own characters to wear this Costume.');
+      SFX.error();
       return;
     }
     if (zoneEl && inst.owner === state.active) {
@@ -365,7 +367,8 @@ function handleZoneClick(p, zone) {
     const card = E.getCard(ui.sel.cardId);
     const allowed = E.allowedZones(card);
     if (allowed.includes('attach')) {
-      toast('Choose one of your characters on the map to wear this Costume.');
+      const isAug = E.analyzeCard(card).keywords.augment;
+      toast(isAug ? 'Choose a qualifying host card for this Augment.' : 'Choose one of your own characters on the map to wear this Costume.');
       SFX.error();
       return;
     }
@@ -452,13 +455,19 @@ function onDragOver(e) {
   if (!state || !isHumanTurn() || !ui.drag) return;
   const info = dropTargetInfo(e);
   clearDropHints();
-  if (!info || info.p !== state.active) return;
+  if (!info) return;
   const card = E.getCard(state.players[state.active].hand[ui.drag.index]);
   if (!card) return;
   const allowed = E.allowedZones(card);
+  const isAttach = allowed.includes('attach');
+  if (!isAttach && info.p !== state.active) return;
   let ok = false;
-  if (allowed.includes('attach')) ok = !!(info.uid && (() => { const i = E.findInstByUid(state, info.uid); return i && i.owner === state.active && i.zone !== 'wearable'; })());
-  else if (info.uid && info.zone !== 'offMap' && info.zone !== 'persistent') ok = false;
+  if (isAttach) {
+    if (info.uid) {
+      const host = E.findInstByUid(state, info.uid);
+      ok = !!(host && handAttachAllowed(host, card));
+    }
+  } else if (info.uid && info.zone !== 'offMap' && info.zone !== 'persistent') ok = false;
   else ok = allowed.includes(info.zone);
   if (ok) {
     e.preventDefault();
@@ -473,19 +482,23 @@ function onDrop(e) {
   clearDropHints();
   const idx = ui.drag.index;
   ui.drag = null;
-  if (!info || info.p !== state.active) return;
-  e.preventDefault();
+  if (!info) return;
   const card = E.getCard(state.players[state.active].hand[idx]);
   if (!card) return;
   const allowed = E.allowedZones(card);
   if (allowed.includes('attach')) {
+    const isAug = E.analyzeCard(card).keywords.augment;
+    if (info.p !== state.active && !isAug) return;
+    e.preventDefault();
     if (info.uid) {
       const host = E.findInstByUid(state, info.uid);
-      if (host && host.owner === state.active && host.zone !== 'wearable') tryPlayFromHand(idx, 'attach', host.uid);
-      else toast('Costumes must be dropped onto one of your characters.');
-    } else toast('Drop the Costume onto one of your characters.');
+      if (host && handAttachAllowed(host, card)) tryPlayFromHand(idx, 'attach', host.uid);
+      else toast(isAug ? 'Augments must be dropped onto a qualifying host card.' : 'Costumes must be dropped onto one of your characters.');
+    } else toast(isAug ? 'Drop the Augment onto a qualifying host card.' : 'Drop the Costume onto one of your characters.');
     return;
   }
+  if (info.p !== state.active) return;
+  e.preventDefault();
   if (info.uid && info.zone !== 'offMap' && info.zone !== 'persistent') { toast(`${E.ZONE_LABEL[info.zone]} is occupied.`); SFX.error(); return; }
   tryPlayFromHand(idx, info.zone, null);
 }

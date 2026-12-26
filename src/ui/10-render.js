@@ -44,6 +44,15 @@ function instMiniHtml(inst, opts = {}) {
   </div>`;
 }
 
+function handAttachAllowed(inst, handCard) {
+  if (!inst || !handCard || !state) return false;
+  if (inst.zone === 'wearable' || inst.zone === 'augment') return false;
+  const a = E.analyzeCard(handCard);
+  if (a.keywords.augment) return E.augmentHostEligible(state, state.active, handCard, inst);
+  const hostZoneOk = E.LANES.includes(inst.zone) || E.isOfficeZone(inst.zone) || inst.zone === 'offMap';
+  return inst.owner === state.active && hostZoneOk;
+}
+
 function selectionContext() {
   const ctx = { targetUids: new Set(), handCard: null, handAllowed: [], handOwner: -1 };
   if (!ui.sel || !state) return ctx;
@@ -95,28 +104,37 @@ function attackerLanes(inst) {
 function attackTargetFor(attacker, p, zone, inst) {
   if (!attacker || !state || p === state.active) return null;
   if (zone === 'offMap' || zone === 'persistent') return null;
-  const opp = state.players[p];
   const atkZone = E.effectiveZoneOf ? E.effectiveZoneOf(state, attacker) : attacker.zone;
   const officeAtk = E.isOfficeZone(atkZone);
+  const giant = attackerIsGiant(attacker);
   const myLanes = attackerLanes(attacker);
   if (E.LANES.includes(zone)) {
+    let src;
     if (officeAtk) {
-      const src = E.OPPOSING_LANE[zone] || zone;
-      return { sourceLane: src, targetUid: inst ? inst.uid : null };
+      src = E.OPPOSING_LANE[zone] || zone;
+    } else {
+      src = myLanes.find(s => (E.OPPOSING_LANE[s] || s) === zone);
+      if (!src) return null;
     }
-    const src = myLanes.find(s => (E.OPPOSING_LANE[s] || s) === zone);
-    if (!src) return null;
-    return { sourceLane: attackerIsGiant(attacker) ? atkZone : src, targetUid: inst ? inst.uid : null };
+    const laneArg = (giant && !officeAtk) ? atkZone : src;
+    const sourceLanes = E.attackSourceLanes(state, attacker, laneArg);
+    let targetUid = null;
+    if (inst && E.targetInAttackPath(state, attacker, sourceLanes, inst).ok) targetUid = inst.uid;
+    return { sourceLane: laneArg, targetUid };
   }
   if (E.isOfficeZone(zone)) {
-    const candidateLanes = officeAtk ? E.LANES : myLanes;
-    const open = candidateLanes.filter(s => {
-      const oz = E.OPPOSING_LANE[s] || s;
-      return !slotHasReadyBlocker(opp.slots[oz]);
-    });
-    if (!open.length) return null;
-    const srcLane = officeAtk ? open[0] : (attackerIsGiant(attacker) ? atkZone : open[0]);
-    return { sourceLane: srcLane, targetUid: inst ? inst.uid : null };
+    if (!inst) return null;
+    const candidateLanes = officeAtk ? E.LANES : (giant ? E.LANES.filter(z => myLanes.includes(z)) : myLanes);
+    if (!candidateLanes.length) return null;
+    for (const src of candidateLanes) {
+      const laneArg = (officeAtk || giant) ? src : src;
+      const sourceLanes = E.attackSourceLanes(state, attacker, laneArg);
+      if (E.targetInAttackPath(state, attacker, sourceLanes, inst).ok) {
+        const engineLane = officeAtk ? src : (giant ? (E.isOfficeZone(atkZone) ? src : atkZone) : src);
+        return { sourceLane: engineLane, targetUid: inst.uid };
+      }
+    }
+    return null;
   }
   return null;
 }
@@ -150,18 +168,19 @@ function slotHtml(p, zone, ctx, attacker) {
 
   if (zone === 'offMap') {
     if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('offMap')) targetable = true;
-    if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach')) targetable = true;
+    const attachEligible = !!(ctx.handCard && ctx.handAllowed.includes('attach') && E.analyzeCard(ctx.handCard).keywords.augment);
+    if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach') && !attachEligible) targetable = true;
     const list = pl.offMap || [];
     inner = `<div class="zone-list">${list.map(x => instMiniHtml(x, {
       small: true,
-      targetable: ctx.targetUids.has(x.uid) || !!(ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach')),
+      targetable: ctx.targetUids.has(x.uid) || !!(ctx.handCard && ctx.handAllowed.includes('attach') && handAttachAllowed(x, ctx.handCard)),
       selected: !!(ui.inspect && ui.inspect.uid === x.uid),
     })).join('') || '<span class="zone-empty">EMPTY</span>'}</div>`;
   } else {
-    if (ctx.handCard && p === ctx.handOwner) {
-      if (ctx.handAllowed.includes('attach')) {
-        if (inst) targetable = true;
-      } else if (ctx.handAllowed.includes(zone) && !inst) {
+    if (ctx.handCard && ctx.handAllowed.includes('attach')) {
+      if (inst && handAttachAllowed(inst, ctx.handCard)) targetable = true;
+    } else if (ctx.handCard && p === ctx.handOwner) {
+      if (ctx.handAllowed.includes(zone) && !inst) {
         targetable = true;
       }
     }
@@ -459,6 +478,7 @@ function renderInspector() {
   }
   const inst = insp.uid ? E.findInstByUid(state, insp.uid) : null;
   const a = E.analyzeCard(card);
+  const clauses = inst && E.effectiveClauses ? E.effectiveClauses(state, inst) : a.clauses;
   const human = isHumanTurn();
   const ownActive = human && inst && inst.owner === state.active;
   const tags = E.keywordTags(card);
@@ -538,9 +558,10 @@ function renderInspector() {
   }
 
   const autoLines = [];
-  for (const cl of a.clauses) {
+  for (const cl of clauses) {
     if (cl.trigger === 'opt') continue;
-    autoLines.push(`<b>${esc(cl.label)}:</b> ${highlightText(cl.text)}`);
+    const src = cl.grantedBy ? ` <span class="pill crimson">Agony · ${esc(cl.grantedBy)}</span>` : '';
+    autoLines.push(`<b>${esc(cl.label)}:</b> ${highlightText(cl.text)}${src}`);
   }
   if (autoLines.length) {
     html += `<div class="insp-section"><h3>AUTOMATIC TRIGGERS</h3><div class="insp-effect" style="font-weight:normal">${autoLines.join('<br>')}</div></div>`;
@@ -555,7 +576,8 @@ function renderInspector() {
   if (handSel && human) {
     const allowed = E.allowedZones(card);
     if (allowed.includes('attach')) {
-      actionsHtml += `<div class="insp-note">Costume: select it, then tap one of your characters on the map to wear it. (Or drag it onto a character.)</div>`;
+      const isAug = E.analyzeCard(card).keywords.augment;
+      actionsHtml += `<div class="insp-note">${isAug ? 'Augment: select it, then tap a qualifying host card on either map to attach it. (Or drag it onto a host.)' : 'Wearable / Costume: select it, then tap one of your characters on the map to wear it. (Or drag it onto a character.)'}</div>`;
     } else {
       for (const z of allowed) {
         actionsHtml += `<button class="btn ability-btn" type="button" data-quickplay="${esc(z)}">Play to ${esc(E.ZONE_LABEL[z] || z)} — cost ${powerText(card)}</button>`;
@@ -580,13 +602,29 @@ function renderInspector() {
       const why = inst.enteredTurn === state.turnSerial && !E.getKeywords(state, inst).aggressive ? 'Cannot attack the turn it was played (no Aggressive).' : 'Cannot attack.';
       actionsHtml += `<div class="insp-note">${esc(why)}</div>`;
     }
-    const optClauses = a.clauses.map((cl, i) => ({ cl, i })).filter(x => x.cl.trigger === 'opt');
+    const optClauses = clauses.map((cl, i) => ({ cl, i })).filter(x => x.cl.trigger === 'opt');
     for (const { cl, i } of optClauses) {
       const left = E.abilityUsesLeft(state, inst, cl);
+      const srcTag = cl.grantedBy ? ` [Agony: ${cl.grantedBy}]` : '';
+      const label = inst.zone === 'augment' && /Controlled Shock/i.test(card.name || '')
+        ? 'Scrap — Reactivate host'
+        : abilityLabel(cl, inst);
       actionsHtml += `<button class="btn ability-btn" type="button" data-ability-clause="${i}" ${left <= 0 ? 'disabled' : ''}>
-        ▶ ${esc(abilityLabel(cl, inst))}</button>`;
+        ▶ ${esc(label)}${esc(srcTag)}</button>`;
     }
-    if (!optClauses.length) actionsHtml += `<div class="insp-note">No activated abilities on this card.</div>`;
+    if (inst.zone === 'augment' && /V\.?A\.?N\.?N\.?I\.? Mask/i.test(card.name || '')) {
+      actionsHtml += `<button class="btn ability-btn" type="button" data-ability-clause="0">▶ Return to hand</button>`;
+    }
+    // Controlled Shock attached by the opponent to your Funtime: the host's
+    // controller is the one allowed to Scrap it.
+    for (const w of (inst.wearables || [])) {
+      if (w.zone === 'augment' && /Controlled Shock/i.test(E.cardName(w.cardId)) && w.owner !== inst.owner) {
+        actionsHtml += `<button class="btn ability-btn" type="button" data-ability-uid="${esc(w.uid)}" data-ability-clause="0">▶ Scrap — Reactivate this card</button>`;
+      }
+    }
+    if (!optClauses.length && !(inst.zone === 'augment' && /V\.?A\.?N\.?N\.?I\.? Mask/i.test(card.name || ''))) {
+      actionsHtml += `<div class="insp-note">No activated abilities on this card.</div>`;
+    }
   } else if (inst && human && inst.owner !== state.active) {
     actionsHtml += `<div class="insp-note">Opponent card — effects targeting it resolve automatically.</div>`;
   } else if (inst && !human) {
@@ -632,6 +670,9 @@ function renderInspector() {
     ui.inspect = { cardId: w.cardId, uid: w.uid };
     SFX.click();
     renderAll();
+  }));
+  el.querySelectorAll('[data-ability-uid]').forEach(b => b.addEventListener('click', () => {
+    attemptAbility(b.getAttribute('data-ability-uid'), parseInt(b.getAttribute('data-ability-clause'), 10) || 0);
   }));
   el.querySelectorAll('[data-ability-clause]').forEach(b => b.addEventListener('click', () => {
     if (!inst) return;

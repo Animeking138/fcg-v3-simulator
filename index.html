@@ -1553,8 +1553,7 @@ function effectiveJp(state, inst) {
     const own = allInPlay(state, inst.owner);
     if (own.some(x => x.uid !== inst.uid && /Your cards with "Music Box" counters have \+1 JP/i.test((getCard(x.cardId) || {}).effect || ''))) jp += 1;
   }
-  // Agony stacks
-  if (inst.stacks && inst.stacks.length && /\bAGONY\b/i.test(text)) jp += inst.stacks.length;
+  // Stacks themselves do not grant JP; individual cards handle stack JP bonuses.
   // Conditional stat bonuses from card texts
   if (/this card has \+(\d+) JP while it has a "Light" counter on it and 1 \+JP more for every adjacent card with a "Light" counter/i.test(text) && (counters.light || 0) > 0) {
     jp += 1;
@@ -1581,8 +1580,73 @@ function effectiveJp(state, inst) {
   if (/this card gains \+1 JP for every 4 characters in your salvage/i.test(text)) {
     jp += Math.floor(((state.players[inst.owner] || {}).discard || []).length / 4);
   }
+  // Wearing a Costume or holding a Stack grants +1 JP (and +1 more in a fight,
+  // applied by combatJpPair).
+  if (/If this card is WEARING another card or has a card in its STACK, it has \+1 JP and \+1 more JP when fighting/i.test(text) &&
+      (outerWearable(inst) || (inst.stacks || []).length)) jp += 1;
+  // AUGMENT static JP bonuses (e.g. The Blade Of Light: "it gains +1 JP").
+  const augProfile = augmentHostProfile(inst);
+  if (augProfile.text) {
+    const blade = (augProfile.text.match(/add a "Light" counter to that card and it gains \+1 JP/gi) || []).length;
+    jp += blade;
+    if (/This card has \+1 JP while attacking if you control an "Eleanor" card/i.test(text) && state.active === inst.owner) {
+      const own = allInPlay(state, inst.owner);
+      if (own.some(x => /eleanor/i.test(cardName(x.cardId)))) jp += 1;
+    }
+  }
   // Wearables act independently: they do not add their JP to the host.
   return Math.max(0, jp);
+}
+
+function grantedRuleText(state, inst) {
+  if (!inst || typeof effectiveClauses !== 'function') return '';
+  try {
+    return effectiveClauses(state, inst)
+      .filter(cl => cl && cl.grantedBy)
+      .map(cl => cl.text || '')
+      .join('\n');
+  } catch (e) {
+    return '';
+  }
+}
+
+function attachedAugments(inst) {
+  if (!inst || !Array.isArray(inst.wearables)) return [];
+  return inst.wearables.filter(w => w && w.zone === 'augment');
+}
+
+/* Traits, names and designs granted to a host by its attached AUGMENT cards. */
+function augmentHostProfile(host) {
+  const profile = { names: [], traits: [], designs: [], replaceDesign: null, text: '' };
+  if (!host || !Array.isArray(host.wearables)) return profile;
+  const flags = host.flags || {};
+  if (Array.isArray(flags.extraNames)) profile.names.push(...flags.extraNames);
+  if (Array.isArray(flags.extraTraits)) profile.traits.push(...flags.extraTraits);
+  if (Array.isArray(flags.extraDesigns)) profile.designs.push(...flags.extraDesigns);
+  for (const a of attachedAugments(host)) {
+    const c = getCard(a.cardId);
+    const t = (c && c.effect) || '';
+    profile.text += '\n' + t;
+    if (/has "Glamrock Chica" in its name/i.test(t)) profile.names.push('Glamrock Chica');
+    if (/has "Roxanne Wolf" in its name/i.test(t)) profile.names.push('Roxanne Wolf');
+    if (/(?:has|having) "Monty Gator" in (?:its|it) name/i.test(t)) profile.names.push('Monty Gator');
+    if (/(?:has|having) "Freddy" in (?:its|it) name/i.test(t)) profile.names.push('Freddy');
+    if (/\[Illusion\] typing/i.test(t)) profile.traits.push('Illusion');
+    if (/becomes \[Springlock\] type/i.test(t)) profile.traits.push('Springlock');
+    if (/\[Rabbit\] Type/i.test(t)) profile.traits.push('Rabbit');
+    if (/\[Alli?g[^\]]*\]\s*design/i.test(t)) profile.designs.push('Alligator');
+    if (/\[Bear\]\s*design/i.test(t)) profile.designs.push('Bear');
+    if (/its design is replaced with \[Child\]/i.test(t)) profile.replaceDesign = 'Child';
+    if (/chosen \[Design\]/i.test(t) && host.flags && host.flags.augmentChosenDesign) profile.designs.push(host.flags.augmentChosenDesign);
+    if (/revealed card'?s \[Design\]/i.test(t) && host.flags && Array.isArray(host.flags.augmentRevealedDesigns)) profile.designs.push(...host.flags.augmentRevealedDesigns);
+  }
+  return profile;
+}
+
+function effectiveRuleText(state, inst) {
+  if (!inst) return '';
+  const card = getCard(inst.cardId);
+  return ((card && card.effect) || '') + '\n' + grantedRuleText(state, inst);
 }
 
 function getKeywords(state, inst) {
@@ -1590,6 +1654,13 @@ function getKeywords(state, inst) {
   const a = analyzeCard(card);
   const kw = Object.assign({}, a.keywords);
   const text = card.effect || '';
+  // Agony: abilities granted by stacked cards (and the card's own Agony body)
+  // can grant keywords to the Stack Master.
+  const gtext = grantedRuleText(state, inst).replace(/\{[^}]*\}|\[[^\]]*\]|"[^"]*"/g, ' ');
+  if (/\bdefender\b/i.test(gtext) && !/\b(?:not|isn't|is not|can't be|cannot be)\s+(?:a\s+)?defender\b/i.test(gtext)) kw.defender = true;
+  if (/\baggressive\b/i.test(gtext) && !/\b(?:not|isn't|is not)\s+(?:an?\s+)?aggressive\b/i.test(gtext)) kw.aggressive = true;
+  if (/\bunstoppable\b/i.test(gtext) && !/\b(?:not|isn't|is not)\s+(?:an?\s+)?unstoppable\b/i.test(gtext)) kw.unstoppable = true;
+  if (/\bretired\b/i.test(gtext) && !/\b(?:not|isn't|is not)\s+(?:an?\s+)?retired\b/i.test(gtext)) kw.retired = true;
   // Conditional keywords from well-known FCG card texts
   if (/If the Power is at 0% during your turn,? make this card aGGRESSIVe & uNSTOPPABLe/i.test(text) && state.gauge === 0) {
     kw.aggressive = true; kw.unstoppable = true;
@@ -1610,6 +1681,11 @@ function getKeywords(state, inst) {
   if (inst.flags && inst.flags.grantedAggressive) kw.aggressive = true;
   if (inst.flags && inst.flags.grantedUnstoppable) kw.unstoppable = true;
   if (inst.flags && inst.flags.grantedDefender) kw.defender = true;
+  const augProfile = augmentHostProfile(inst);
+  if (augProfile.text) {
+    if (/\bhas the Keyword \{?Bizarre\}?/i.test(augProfile.text)) kw.bizarre = true;
+    if (/make it uNSTOPPABLe/i.test(augProfile.text) && inst.flags && inst.flags.augmentUnstoppable) kw.unstoppable = true;
+  }
   return kw;
 }
 
@@ -1631,9 +1707,17 @@ function counterLabel(key) {
   return key.charAt(0).toUpperCase() + key.slice(1);
 }
 
+function isAttachedZone(zone) {
+  return zone === 'wearable' || zone === 'augment';
+}
+
 function outerWearable(inst) {
   if (!inst || !inst.wearables || !inst.wearables.length) return null;
-  return inst.wearables[inst.wearables.length - 1];
+  for (let i = inst.wearables.length - 1; i >= 0; i--) {
+    const w = inst.wearables[i];
+    if (w && w.zone !== 'augment') return w;
+  }
+  return null;
 }
 
 function isOfficeZone(zone) {
@@ -1646,7 +1730,15 @@ function effectiveZoneOf(state, inst) {
     const host = findInstByUid(state, inst.hostUid);
     if (host) return host.zone;
   }
+  if (inst.sharedWithUid) {
+    const host = findInstByUid(state, inst.sharedWithUid);
+    if (host) return host.zone;
+  }
   return inst.zone;
+}
+
+function isCharacterCard(card) {
+  return !!(card && card.power != null && !isCustomizationCard(card));
 }
 
 function costTier(power) {
@@ -1672,6 +1764,8 @@ function cardAliases(card) {
   }
   if (/\bmangle\b/i.test(name)) { out.add('Funtime Foxy'); out.add('Toy Foxy'); }
   if (/nightmarionne/i.test(name)) out.add('Nightmare Puppet');
+  if (/old yellow one/i.test(name)) out.add('Withered Golden Freddy');
+  if (/withered golden freddy/i.test(name)) out.add('The Old Yellow One');
   return Array.from(out);
 }
 
@@ -1732,6 +1826,22 @@ const LABEL_DEFS = [
   { pattern: 'AGONY\\s*:', trigger: 'agony', label: 'Agony' },
   { pattern: 'REQUIREMENT\\s*:', trigger: 'requirement', label: 'Requirement' },
 ];
+
+/* Locate the AGONY ability marker (tolerating typo variants such as ANGOY and
+   a parenthetical reminder before the colon), ignoring filter text like
+   {AGONY:}. Everything after that marker is the Agony body granted to the
+   Master of the stack. */
+function findAgonyMarker(text) {
+  const s = String(text || '');
+  const re = /\b(?:AGONY|ANGOY)\s*(?:\([^)]*\))?\s*:+/gi;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const before = m.index > 0 ? s[m.index - 1] : '';
+    if (before === '{' || before === '[' || before === '"' || before === "'") continue;
+    return { index: m.index, end: m.index + m[0].length };
+  }
+  return null;
+}
 const LABEL_RE = new RegExp('(' + LABEL_DEFS.map(d => d.pattern).join('|') + ')', 'gi');
 
 function splitClauses(text) {
@@ -1741,6 +1851,10 @@ function splitClauses(text) {
   let m;
   while ((m = LABEL_RE.exec(text)) !== null) {
     const matched = m[0];
+    // Ignore filter references such as {AGONY:} or {Defender} prose. A timing
+    // label is only a label when it is not wrapped in quotes/braces/brackets.
+    const prev = m.index > 0 ? text[m.index - 1] : '';
+    if (prev === '{' || prev === '[' || prev === '"' || prev === "'") continue;
     let def = null;
     for (const d of LABEL_DEFS) {
       const r = new RegExp('^' + d.pattern + '$', 'i');
@@ -1869,7 +1983,7 @@ function detectKeywords(card, text) {
   const kw = {
     aggressive: false, unstoppable: false, retired: false, defender: false,
     persistent: false, archive: false, bizarre: false, scrap: false,
-    agony: false, giant: false, hoax: false, wearable: false,
+    agony: false, giant: false, hoax: false, wearable: false, augment: false,
   };
   kw.aggressive = /(^|\n)\s*aggressive\b/i.test(text) || /aggressive\s*\(this card (?:can|may) attack/i.test(text);
   kw.unstoppable = /(^|\n)\s*unstoppable\b/i.test(text) || /unstoppable\s*\(this card can't be blocked/i.test(text);
@@ -1886,6 +2000,7 @@ function detectKeywords(card, text) {
   kw.giant = /(^|[.,\n]\s*)giant\b/i.test(plainText);
   kw.hoax = /\bhoax\b/i.test(text);
   kw.wearable = /costume/i.test(card.type || '') || /\bworn by\b|\bwearable\b/i.test(text);
+  kw.augment = /\baugment\b/i.test(text);
   return kw;
 }
 
@@ -1896,7 +2011,20 @@ function analyzeCard(card) {
   if (ANALYSIS_CACHE.has(card.id)) return ANALYSIS_CACHE.get(card.id);
   const text = String(card.effect || '').replace(/\r/g, '');
   const keywords = detectKeywords(card, text);
-  const { clauses, passive } = splitClauses(text);
+  const marker = findAgonyMarker(text);
+  const activeText = marker ? text.slice(0, marker.index) : text;
+  const agonyBody = marker
+    ? text.slice(marker.end).replace(/\b(?:AGONY|ANGOY)\s*(?:\([^)]*\))?\s*:+/gi, '').trim()
+    : '';
+  const { clauses, passive } = splitClauses(activeText);
+  if (agonyBody) {
+    const agonyClause = {
+      trigger: 'agony', label: 'Agony', uses: 1,
+      text: agonyBody, ops: parseOps(agonyBody),
+    };
+    agonyClause._idx = clauses.length;
+    clauses.push(agonyClause);
+  }
   const triggers = {
     whenPlayed: [], whenKilled: [], startTurn: [], startTurnAny: [], startOpponentTurn: [],
     endTurn: [], endTurnAny: [], opt: [], scrap: [], uponVirus: [], uponLight: [],
@@ -1946,14 +2074,16 @@ function isCustomizationCard(card) {
 
 function isOneShotCustomization(card) {
   if (!isCustomizationCard(card)) return false;
-  return !analyzeCard(card).keywords.persistent;
+  const a = analyzeCard(card);
+  if (a.keywords.augment) return false;
+  return !a.keywords.persistent;
 }
 
 function allowedZones(card) {
   if (!card) return [];
   const type = card.type || '';
   const a = analyzeCard(card);
-  if (/costume/i.test(type) || a.keywords.wearable || /\bcan be WORN by\b/i.test(card.effect || '') ||
+  if (a.keywords.augment || /costume/i.test(type) || a.keywords.wearable || /\bcan be WORN by\b/i.test(card.effect || '') ||
       /must be played on a card that can(?: it can)? WEAR/i.test(card.effect || '')) return ['attach'];
   if (isCustomizationCard(card) || (a.keywords.persistent && card.jp == null)) return ['persistent'];
   const raw = String(card.map || '').toLowerCase();
@@ -1987,15 +2117,21 @@ function allowedZones(card) {
 function canAttack(state, inst, opts = {}) {
   if (!inst || state.phase !== 'playing' || state.winner !== null) return false;
   if (inst.owner !== state.active) return false;
-  if (inst.tapped) return false;
+  const dual = typeof withVirusDualActive === 'function' && withVirusDualActive(state, inst);
+  if (inst.tapped && !dual) return false;
+  if (dual) {
+    const used = inst.flags && inst.flags.dualAttacksTurn === state.turnSerial ? (inst.flags.dualAttacks || 0) : 0;
+    if (used >= 2) return false;
+  }
   const zone = effectiveZoneOf(state, inst);
   if (!LANES.includes(zone) && !isOfficeZone(zone)) return false;
   const card = getCard(inst.cardId);
   if (!card) return false;
   const a = analyzeCard(card);
   const kw = getKeywords(state, inst);
-  const text = card.effect || '';
+  const text = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, inst) : (card.effect || '');
   if (kw.retired && !opts.ignoreRetired) return false;
+  if (inst.flags && inst.flags.frostedLocked) return false;
   if (inst.flags && inst.flags.cantAttack && !opts.ignoreRetired) return false;
   if (a.cantAttack && !opts.ignoreRetired) return false;
   if (/\b(?:this card|it) won't attack\b/i.test(text)) return false;
@@ -2003,14 +2139,14 @@ function canAttack(state, inst, opts = {}) {
   if (/can't attack or block normally/i.test(text) && !opts.ignoreRetired) return false;
   if (inst.enteredTurn === state.turnSerial && !kw.aggressive) return false;
   const hasVirus = ((inst.counters || {}).virus || 0) > 0;
-  const isWorn = inst.zone === 'wearable' || !!(inst.wearables && inst.wearables.length);
+  const isWorn = inst.zone === 'wearable' || !!outerWearable(inst);
   if (/can't attack unless (?:it being WORN or )?has a Virus/i.test(text) && !(hasVirus || isWorn)) return false;
   if (/can't attack unless (?:it being )?WORN/i.test(text) && !isWorn) return false;
   if (/this card can only attack if it has a "Virus" counter/i.test(text) && !hasVirus) return false;
   if (/This card has two modes- "Lights On" & "Lights Off"/i.test(text) && inst.flags && inst.flags.lightsOff === false) return false;
   const opp = state.players[oppOf(inst.owner)];
   if (/can't (?:block or )?attack if there are less then 2 card on your opponent's map/i.test(text)) {
-    const n = allInPlay(state, oppOf(inst.owner)).filter(x => x.zone !== 'wearable').length;
+    const n = allInPlay(state, oppOf(inst.owner)).filter(x => !isAttachedZone(x.zone)).length;
     if (n < 2) return false;
   }
   if (/can't attack unless there's a deactivated card in your opponent's office/i.test(text)) {
@@ -2026,8 +2162,11 @@ function canAttack(state, inst, opts = {}) {
     const pathBlocked = (lane) => {
       const z = OPPOSING_LANE[lane] || lane;
       const front = opp.slots[z];
-      if (laneBlockerFor(state, front)) return true;
-      return OFFICE_ZONES.some(o => laneBlockerFor(state, opp.slots[o]));
+      if (typeof laneBlockerFor === 'function' ? laneBlockerFor(state, front) : (front && !front.tapped)) return true;
+      return OFFICE_ZONES.some(o => {
+        const s = opp.slots[o];
+        return typeof laneBlockerFor === 'function' ? laneBlockerFor(state, s) : (s && !s.tapped);
+      });
     };
     if (isOfficeZone(zone)) {
       if (!LANES.some(lane => !pathBlocked(lane))) return false;
@@ -2195,6 +2334,8 @@ function parseOps(text) {
 
   const sc = splitConditionText(t);
   const e = sc.effect || t;
+  const stackCostM = e.match(/^(?:you may\s+)?(?:remove|discard)\s+(a|an|one|two|three|\d+)\s+cards?\s+from\s+(?:this card'?s|its|it'?s|your)\s+(?:stack|STACK)\s+to\b/i);
+  if (stackCostM) add({ type: 'discardFromStack', n: toNum(stackCostM[1]) });
   const cap = (op) => {
     if (op && max != null && ['addCounter', 'buffSelf', 'buffTarget', 'buffAll', 'debuffTarget', 'debuffAll'].includes(op.type) && op.max == null) op.max = max;
     return op;
@@ -2320,7 +2461,8 @@ function parseOps(text) {
   if (/\bdiscard (?:your )?hand\b/i.test(e)) add({ type: 'discard', n: 99 });
 
   /* ---------------- reveal / archive ---------------- */
-  if ((m = e.match(/\breveal\s+(?:the\s+)?(?:top|bottom)\s+(?:(\w+)\s+)?cards?/i))) {
+  if (/reveal the top card of both deck/i.test(e)) add({ type: 'revealBothDecks' });
+  else if ((m = e.match(/\breveal\s+(?:the\s+)?(?:top|bottom)\s+(?:(\w+)\s+)?cards?/i))) {
     const n = m[1] ? toNum(m[1]) : 1;
     const filter = firstFilter(e);
     if (/\badd\b[^.;]*\bto (?:your )?hand/i.test(e)) add({ type: 'revealTake', n, filter });
@@ -2430,7 +2572,9 @@ function matchesFilter(state, inst, filter) {
   if (!filter) return true;
   const c = getCard(inst.cardId) || {};
   const aliases = typeof cardAliases === 'function' ? cardAliases(c) : [];
-  const hay = [c.name || '', c.type || '', c.design || '', ...(typeof cardTraits === 'function' ? cardTraits(c) : []), ...aliases].join(' ').toLowerCase();
+  const aug = typeof augmentHostProfile === 'function' ? augmentHostProfile(inst) : { names: [], traits: [], designs: [], replaceDesign: null };
+  const design = aug.replaceDesign || c.design || '';
+  const hay = [c.name || '', c.type || '', design, ...(typeof cardTraits === 'function' ? cardTraits(c) : []), ...aliases, ...(aug.names || []), ...(aug.traits || []), ...(aug.designs || [])].join(' ').toLowerCase();
   const effectHay = String(c.effect || '').toLowerCase();
   const textWordHit = w => FILTER_TEXT_WORDS.has(w) && effectHay.includes(w);
   const alts = filterAlternatives(filter);
@@ -2450,10 +2594,10 @@ function evalCondBody(state, p, body, sourceInst) {
   if (!b) return true;
   const power = powerOf(state, p);
   let m;
-  const ownInPlay = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
-  const oppInPlay = () => allInPlay(state, oppOf(p)).filter(x => x.zone !== 'wearable');
+  const ownInPlay = () => allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
+  const oppInPlay = () => allInPlay(state, oppOf(p)).filter(x => !isAttachedZone(x.zone));
   const handCards = () => (state.players[p].hand || []).map(id => ({ cardId: id }));
-  const allCardsInPlay = () => allInsts(state).filter(x => x.zone !== 'wearable');
+  const allCardsInPlay = () => allInsts(state).filter(x => !isAttachedZone(x.zone));
 
   // Explicit "no cards ..." conditions (these contain 'no' instead of a negated verb).
   if (/\b(?:have|has|there (?:are|is))\s+no\b|^\s*no\s+(?:cards?|characters?)\b/.test(b)) {
@@ -2635,17 +2779,17 @@ function evalCondBody(state, p, body, sourceInst) {
     return /fewer|less/.test(m[0]) ? state.players[p].deck.length <= parseInt(m[1], 10) : state.players[p].deck.length >= parseInt(m[1], 10);
   }
   if (/\bcards?\s+in\s+(?:your\s+|the\s+)?deck\b/.test(b)) return state.players[p].deck.length > 0;
-  if (/\bonly one other card on the map/i.test(b)) return allInsts(state).filter(x => x.zone !== 'wearable').length === 2;
-  if (/\bonly one other\b/.test(b) && /card/.test(b)) return allInsts(state).filter(x => x.zone !== 'wearable').length <= 2;
+  if (/\bonly one other card on the map/i.test(b)) return allInsts(state).filter(x => !isAttachedZone(x.zone)).length === 2;
+  if (/\bonly one other\b/.test(b) && /card/.test(b)) return allInsts(state).filter(x => !isAttachedZone(x.zone)).length <= 2;
   if ((m = b.match(/(\d+)\s*(?:or more\s*)?(?:non-?token\s*)?cards?\s+on the map\s+with\s+(\d+)\s+or more\s+"?(\w+)"?\s*counters?/))) {
     const key = counterKey(m[3]);
-    const count = allInsts(state).filter(x => x.zone !== 'wearable' && ((x.counters || {})[key] || 0) >= parseInt(m[2], 10)).length;
+    const count = allInsts(state).filter(x => !isAttachedZone(x.zone) && ((x.counters || {})[key] || 0) >= parseInt(m[2], 10)).length;
     return count >= parseInt(m[1], 10);
   }
 
   // "N <filters> cards in play" (e.g. "4 Nightmare, Child, or Spirit cards in play")
   if ((m = b.match(/(\d+)\s*(?:or more\s*)?(?:unique\s+)?(.+?)\s+cards?\s+(?:in play|on (?:your|the) (?:map|side))/))) {
-    const poolList = allInsts(state).filter(x => x.zone !== 'wearable');
+    const poolList = allInsts(state).filter(x => !isAttachedZone(x.zone));
     const count = poolList.filter(x => matchesFilter(state, x, m[2])).length;
     if (count >= parseInt(m[1], 10)) return true;
     return false;
@@ -2750,8 +2894,8 @@ function evalRequirementText(state, p, text, card, opts = {}) {
   const oppP = oppOf(p);
   const power = powerOf(state, p);
   const handIds = () => pl.hand.filter((_, i) => i !== opts.handIndex);
-  const ownPlay = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
-  const allPlay = () => allInsts(state).filter(x => x.zone !== 'wearable');
+  const ownPlay = () => allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
+  const allPlay = () => allInsts(state).filter(x => !isAttachedZone(x.zone));
   const cardOf = x => getCard(x.cardId) || {};
   const decodedCardText = c => String((c && c.effect) || '').replace(/\{[^}]*\}/g, ' ');
   const handMatch = f => handIds().some(cid => matchesFilter(state, { cardId: cid }, f));
@@ -3081,10 +3225,10 @@ function countEntities(state, p, phrase, sourceInst) {
   }
   if (/\bdamage\b/.test(b)) return Math.max(0, Math.abs(state.health));
   if (/\b(?:other )?cards? (?:you control|on your map|on your side)\b/.test(b)) {
-    return Math.max(0, allInPlay(state, p).filter(x => x.zone !== 'wearable').length - (/other/.test(b) ? 1 : 0));
+    return Math.max(0, allInPlay(state, p).filter(x => !isAttachedZone(x.zone)).length - (/other/.test(b) ? 1 : 0));
   }
-  if (/\bcards? in play\b|\bon the map\b/.test(b)) return allInsts(state).filter(x => x.zone !== 'wearable').length;
-  if (/\bcards?\b/.test(b)) return allInPlay(state, p).filter(x => x.zone !== 'wearable').length;
+  if (/\bcards? in play\b|\bon the map\b/.test(b)) return allInsts(state).filter(x => !isAttachedZone(x.zone)).length;
+  if (/\bcards?\b/.test(b)) return allInPlay(state, p).filter(x => !isAttachedZone(x.zone)).length;
   return 1;
 }
 
@@ -3219,6 +3363,16 @@ function autoResolveText(state, p, text, sourceInst, ctx = {}) {
   if (!t) return;
   const label = ctx.label || (sourceInst ? cardName(sourceInst.cardId) : pName(state, p));
 
+  if (/reveal the top card of both des[ck]/i.test(t)) {
+    const names = [0, 1].map(q => {
+      const pl = state.players[q];
+      const top = pl && pl.deck.length ? getCard(pl.deck[pl.deck.length - 1]) : null;
+      return top ? top.name : 'nothing';
+    });
+    addLog(state, `${label}: reveals the top card of both decks (${pName(state, 0)}: ${names[0]}; ${pName(state, 1)}: ${names[1]}) and keeps both on top.`, 'archive');
+    return;
+  }
+
   if (/\bflip(?:s|ping)? (?:a )?coin\b/i.test(t)) { resolveCoin(state, p, t, sourceInst, ctx, label); return; }
   if (/(^|\s)\*/.test(raw) || /\bchoose one of the following\b/i.test(t) || /\bchoose one\s*:/i.test(t)) { resolveChoice(state, p, raw, sourceInst, ctx, label); return; }
   if (/\b(?:you may either|either (?:remove|add|discard|play|draw|gain|kill|deactivate|move|return|place|have|choose))\b/i.test(t)) {
@@ -3305,6 +3459,7 @@ function createMatch(opts) {
     logSeq: 1,
     retrievedThisTurn: {},
     killedThisTurn: [],
+    salvageHistoryThisTurn: [],
     triggerCounts: {},
     triggerDepth: 0,
     nextUid: 1,
@@ -3327,11 +3482,16 @@ function allInPlay(state, p) {
   const list = [];
   const seen = new Set();
   const add = (x) => { if (x && !seen.has(x.uid)) { seen.add(x.uid); list.push(x); } };
-  for (const z of ['leftHall', 'vent', 'rightHall', 'office', 'office2']) {
-    if (pl.slots[z]) {
-      add(pl.slots[z]);
-      for (const w of (pl.slots[z].wearables || [])) add(w);
+  const addWithAttachments = (x) => {
+    add(x);
+    for (const w of (x.wearables || [])) add(w);
+    for (const g of (x.sharedGuests || [])) {
+      add(g);
+      for (const w of (g.wearables || [])) add(w);
     }
+  };
+  for (const z of ['leftHall', 'vent', 'rightHall', 'office', 'office2']) {
+    if (pl.slots[z]) addWithAttachments(pl.slots[z]);
   }
   for (const x of pl.offMap) {
     add(x);
@@ -3363,13 +3523,17 @@ function createInst(state, cardId, owner, zone) {
     tempJp: 0,
     counters: {},
     wearables: [],
+    sharedGuests: [],
     stacks: [],
     enteredTurn: state.turnSerial,
     optUses: {},
     flags: {},
     hostUid: null,
   };
-  if (card && /is played deactivated/i.test(card.effect || '')) inst.tapped = true;
+  if (card && /is played deactivated/i.test(card.effect || '')) {
+    inst.tapped = true;
+    if (typeof onCardDeactivated === 'function') onCardDeactivated(state, inst);
+  }
   return inst;
 }
 
@@ -3381,14 +3545,84 @@ function placeInst(state, p, inst, zone) {
   else pl.slots[zone] = inst;
 }
 
+function shareHostForCard(state, p, card, zone) {
+  const pl = state.players[p];
+  if (!pl || !card || !zone || (!LANES.includes(zone) && !isOfficeZone(zone))) return null;
+  if (card.token || isCustomizationCard(card)) return null;
+  if (!matchesFilter(state, { cardId: card.id }, 'Nightmare')) return null;
+  const slot = pl.slots[zone];
+  if (!slot) return null;
+  if (Array.isArray(slot.sharedGuests) && slot.sharedGuests.length >= 1) return null;
+  const hasGas = attachedAugments(slot).some(a => /Nightmare Gas/i.test(cardName(a.cardId)));
+  if (!hasGas || !matchesFilter(state, slot, 'Human')) return null;
+  return slot;
+}
+
+function canShareSlot(state, p, card, zone) {
+  return !!shareHostForCard(state, p, card, zone);
+}
+
+function setupSharedGuest(state, host, guest) {
+  guest.zone = host.zone;
+  guest.sharedWithUid = host.uid;
+  host.sharedGuests = host.sharedGuests || [];
+  host.sharedGuests.push(guest);
+}
+
+function promoteSharedGuests(state, host, hostZone) {
+  if (!host || !Array.isArray(host.sharedGuests) || !host.sharedGuests.length) return;
+  const pl = state.players[host.owner];
+  const guests = host.sharedGuests.slice();
+  host.sharedGuests = [];
+  for (const g of guests) {
+    g.sharedWithUid = null;
+    if (!pl) continue;
+    const zoneKey = hostZone || Object.keys(pl.slots).find(z => pl.slots[z] && pl.slots[z].uid === host.uid);
+    if (zoneKey && pl.slots[zoneKey] && pl.slots[zoneKey].uid === host.uid) {
+      pl.slots[zoneKey] = g;
+      g.zone = zoneKey;
+    } else {
+      g.zone = 'offMap';
+      pl.offMap.push(g);
+    }
+  }
+}
+
+function cleanupRemovedAugment(state, inst, host) {
+  if (!inst || inst.zone !== 'augment' || !host) return;
+  const cname = cardName(inst.cardId);
+  const remaining = (re) => attachedAugments(host).some(a => a.uid !== inst.uid && re.test(cardName(a.cardId)));
+  host.flags = host.flags || {};
+  if (/Secret Code/i.test(cname) && !remaining(/Secret Code/i)) {
+    const bonus = inst.flags && inst.flags.jpBonusApplied ? inst.flags.jpBonusApplied : 0;
+    if (bonus) host.jpCounters = (host.jpCounters || 0) - bonus;
+    if (inst.flags) inst.flags.jpBonusApplied = 0;
+    host.flags.augmentUnstoppable = false;
+    host.flags.unblockable = false;
+  }
+  if (/Monty'?s Claws/i.test(cname) && !remaining(/Monty'?s Claws/i)) host.flags.montyDesign = null;
+  if (/Halloween Masks/i.test(cname) && !remaining(/Halloween Masks/i)) host.flags.augmentChosenDesign = null;
+  if (/Fazbear Nanobots/i.test(cname) && !remaining(/Fazbear Nanobots/i)) host.flags.augmentRevealedDesigns = [];
+}
+
 function removeInstFromPlay(state, inst) {
   const pl = state.players[inst.owner];
   if (!pl || !inst) return;
-  if (inst.zone === 'wearable' && inst.hostUid) {
+  if (isAttachedZone(inst.zone) && inst.hostUid) {
     const host = findInstByUid(state, inst.hostUid);
-    if (host && host.wearables) host.wearables = host.wearables.filter(w => w.uid !== inst.uid);
+    if (host) {
+      if (inst.zone === 'augment') cleanupRemovedAugment(state, inst, host);
+      if (host.wearables) host.wearables = host.wearables.filter(w => w.uid !== inst.uid);
+    }
     return;
   }
+  if (inst.sharedWithUid) {
+    const host = findInstByUid(state, inst.sharedWithUid);
+    if (host && host.sharedGuests) host.sharedGuests = host.sharedGuests.filter(g => g.uid !== inst.uid);
+    inst.sharedWithUid = null;
+    return;
+  }
+  promoteSharedGuests(state, inst);
   if (inst.zone === 'offMap') {
     pl.offMap = pl.offMap.filter(x => x.uid !== inst.uid);
   } else if (inst.zone === 'persistent') {
@@ -3403,6 +3637,34 @@ function removeInstFromPlay(state, inst) {
     for (const z of inst.span) {
       if (pl.slots[z] && pl.slots[z].uid === inst.uid) pl.slots[z] = null;
     }
+  }
+}
+
+/* Host leaves play without being destroyed (bounced/returned to deck): its
+   attached Costumes and Augments leave play too, and Springlock Vest still
+   punishes the owner for the host leaving play. */
+function detachAttachmentsOnLeave(state, host) {
+  if (!host || !Array.isArray(host.wearables) || !host.wearables.length) return;
+  const hCard = getCard(host.cardId) || {};
+  const worn = host.wearables.slice();
+  host.wearables = [];
+  for (const w of worn) {
+    if (!w) continue;
+    const wOwner = w.owner != null ? w.owner : host.owner;
+    const wpl = state.players[wOwner] || state.players[host.owner];
+    const wc = getCard(w.cardId);
+    if (wc && /Springlock Vest/i.test(wc.name) && !(w.flags && w.flags.springlockFired)) {
+      w.flags = w.flags || {};
+      w.flags.springlockFired = true;
+      damagePlayer(state, host.owner, 1);
+    }
+    if (!wc || wc.token) {
+      addLog(state, `Token ${wc ? wc.name : cardName(w.cardId)} (attached to ${hCard.name || 'host'}) is removed from play.`, 'kill');
+      continue;
+    }
+    if (wpl) wpl.discard.push(w.cardId);
+    addLog(state, `${cardName(w.cardId)} (attached to ${hCard.name || 'host'}) leaves play and goes to ${pName(state, wOwner)}'s Scrap pile.`, 'kill');
+    fireTriggers(state, wOwner, 'whenKilled', w);
   }
 }
 
@@ -3487,12 +3749,18 @@ function damagePlayer(state, target, n) {
 
 function fmtSigned(n) { return (n > 0 ? '+' : '') + n; }
 
+function activeRelativePower(state, p) {
+  if (!state) return 0;
+  return p === 0 ? -state.gauge * 10 : state.gauge * 10;
+}
+
 function maybePassTurn(state, p, spent) {
   if (state.phase !== 'playing' || state.winner !== null) return false;
   if (state.active !== p) return false;
-  if (!spent) return false;
   // Relative power <= -10 (10% increments) means the active player overspent.
-  const activePower = p === 0 ? -state.gauge * 10 : state.gauge * 10;
+  // This is checked after every action/effect resolves, regardless of whether
+  // the action itself spent Power.
+  const activePower = activeRelativePower(state, p);
   if (activePower <= -10) {
     state.endTurnAfterResolve = true;
     addLog(state, `Power is on ${pName(state, oppOf(p))}'s side — turn passes after the action resolves.`, 'turn');
@@ -3501,6 +3769,53 @@ function maybePassTurn(state, p, spent) {
     return true;
   }
   return false;
+}
+
+/* When a Master card leaves play, all cards in its STACK are sent to the same
+   destination (hand, deck bottom, or salvage). */
+function flushStacks(state, inst, dest, ownerP) {
+  if (!inst || !Array.isArray(inst.stacks) || !inst.stacks.length) return;
+  const p = ownerP != null ? ownerP : inst.owner;
+  const pl = state.players[p];
+  const cards = inst.stacks.map(e => typeof e === 'string' ? e : (e && e.cardId)).filter(Boolean);
+  inst.stacks = [];
+  if (!pl || !cards.length) return;
+  for (const cid of cards) {
+    if (dest === 'hand') pl.hand.push(cid);
+    else if (dest === 'deckBottom') pl.deck.unshift(cid);
+    else pl.discard.push(cid);
+  }
+  addLog(state, `${cards.length} stacked card(s) follow ${cardName(inst.cardId)} to ${dest === 'hand' ? 'hand' : dest === 'deckBottom' ? 'the deck bottom' : 'Scrap'}.`, 'card');
+}
+
+/* Central notification when a card becomes deactivated/reactivated. Used by
+   AUGMENT cards whose delayed effects key off those events (Frosted Over,
+   Dream Sphere). */
+function onCardDeactivated(state, inst) {
+  if (!inst || state.winner !== null) return;
+  const augs = attachedAugments(inst);
+  for (const aug of augs) {
+    if (!aug) continue;
+    if (aug.flags && aug.flags.frostedDeadline != null) aug.flags.hostDeactivatedInWindow = true;
+    if (!aug.flags || !aug.flags.frostedPendingKill) continue;
+    aug.flags.frostedPendingKill = false;
+    addLog(state, `${cardName(aug.cardId)}: ${cardName(inst.cardId)} deactivated — the Augment is killed.`, 'kill');
+    destroyCard(state, aug, { effect: true, byPlayer: oppOf(aug.owner) });
+    if (state.winner !== null) return;
+  }
+}
+
+function onCardReactivated(state, inst) {
+  if (!inst || state.winner !== null) return;
+  const augs = attachedAugments(inst);
+  for (const aug of augs) {
+    if (!aug) continue;
+    if (/Dream Sphere/i.test(cardName(aug.cardId))) {
+      addLog(state, `Dream Sphere: ${cardName(inst.cardId)} reactivated — the Augment is killed.`, 'kill');
+      destroyCard(state, aug, { effect: true, byPlayer: aug.owner });
+      if (state.winner !== null) return;
+    }
+  }
 }
 
 function giantPartnerZone(state, p, zone) {
@@ -3515,6 +3830,72 @@ function giantPartnerZone(state, p, zone) {
     return !pl.slots[other] ? other : null;
   }
   return null;
+}
+
+function augmentClauseText(card) {
+  const raw = String((card && card.effect) || '');
+  const m = raw.match(/\baugment\s+([\s\S]+)/i);
+  if (!m) return '';
+  let cl = m[1].split(/\n|\.(?:\s|$)/)[0];
+  // Some cards continue the same sentence with an unrelated effect after a
+  // comma ("AUGMENT a card in play, Add a "Light" counter ...").
+  cl = cl.split(/,\s*(?:that card|it\b|Add|add|when|When|if|If|then|Then)\b/)[0];
+  cl = cl.split(/\s*[-–—]\s*(?:if|when)\b/i)[0];
+  return cl.trim();
+}
+
+function augmentHostEligible(state, p, card, host) {
+  if (!card || !host || !analyzeCard(card).keywords.augment) return true;
+  if (!LANES.includes(host.zone) && !isOfficeZone(host.zone) && host.zone !== 'offMap') return false;
+  if (isAttachedZone(host.zone)) return false;
+  if (host.uid && host.zone === 'augment') return false;
+  const cl = augmentClauseText(card);
+  const low = cl.toLowerCase();
+  const wantsOpponent = /\bopponent controls\b|\bopponent'?s card\b/.test(low);
+  const restrictedOwner = wantsOpponent || /you control|\byour map\b/.test(low);
+  if (wantsOpponent ? host.owner === p : (restrictedOwner && host.owner !== p)) return false;
+  if (/\bactive\b/.test(low) && host.tapped) return false;
+  const requiresMap = /\bon your map\b|\bon the map\b/.test(low);
+  if (requiresMap && !(LANES.includes(host.zone) || isOfficeZone(host.zone))) return false;
+  if (/\bcharacter\b/i.test(low)) {
+    const hc = getCard(host.cardId);
+    if (hc && (hc.power == null || isCustomizationCard(hc))) return false;
+  }
+  // Exclusion phrases such as 'other than "Glamrock Chica"' or 'without "Monty" in its name'
+  const exclusions = [];
+  const exRe = /(?:other th[ae]n|without)\s+["']([^"']+)["']/gi;
+  let em;
+  while ((em = exRe.exec(cl)) !== null) exclusions.push(em[1].trim());
+  for (const ex of exclusions) {
+    if (matchesFilter(state, host, ex)) return false;
+  }
+  // Positive trait/name filters from quoted/bracketed words in the AUGMENT sentence.
+  let filters = quotedFilters(cl).filter(f => !exclusions.some(ex => f.toLowerCase() === ex.toLowerCase()));
+  // "[...] effect"/"{...}" filters that are not traits are handled separately.
+  filters = filters.filter(f => !/^per turn$/i.test(f));
+  const cardText = String(card.effect || '');
+  if (/\{[^}]*per turn[^}]*\}\s*effect/i.test(cardText)) {
+    const hostCard = getCard(host.cardId);
+    const hostClauses = typeof effectiveClauses === 'function' ? effectiveClauses(state, host) : analyzeCard(hostCard).clauses;
+    if (!hostClauses.some(x => x.trigger === 'opt')) return false;
+  }
+  if (filters.length) {
+    const joined = filters.join(' or ');
+    if (!matchesFilter(state, host, joined)) return false;
+  }
+  return true;
+}
+
+function chooseAugmentHost(state, p, card) {
+  const pool = allInPlay(state, p).concat(allInPlay(state, oppOf(p)))
+    .filter(x => x && !isAttachedZone(x.zone) && !x.attachedTo)
+    .filter(x => augmentHostEligible(state, p, card, x));
+  pool.sort((a, b) => {
+    const ao = a.owner === p ? 1 : 0, bo = b.owner === p ? 1 : 0;
+    if (ao !== bo) return bo - ao;
+    return effectiveJp(state, b) - effectiveJp(state, a);
+  });
+  return pool[0] || null;
 }
 
 function requirementText(cl) {
@@ -3566,7 +3947,7 @@ function payRequirementCosts(state, p, card, excludeHandIndex) {
   const a = analyzeCard(card);
   const reqs = (a.triggers && a.triggers.requirement) || [];
   const pl = state.players[p];
-  const ownPool = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
+  const ownPool = () => allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
   const handPick = (filter, count, unique) => {
     const idxs = [];
     const seen = new Set();
@@ -3618,6 +3999,7 @@ function payRequirementCosts(state, p, card, excludeHandIndex) {
       pool.sort((x, y) => effectiveJp(state, x) - effectiveJp(state, y));
       for (const x of pool.slice(0, need)) {
         x.tapped = true;
+        if (typeof onCardDeactivated === 'function') onCardDeactivated(state, x);
         addLog(state, `${pName(state, p)} SCRAPs ${cardName(x.cardId)} to satisfy ${card.name}'s requirement.`, 'scrap');
         destroyCard(state, x, { scrap: true, effect: true, byPlayer: p });
       }
@@ -3719,8 +4101,8 @@ function placeRequirementStacks(state, p, card, inst) {
   const a = analyzeCard(card);
   const reqs = (a.triggers && a.triggers.requirement) || [];
   const pl = state.players[p];
-  const ownPlay = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
-  const allPlay = () => allInsts(state).filter(x => x.zone !== 'wearable');
+  const ownPlay = () => allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
+  const allPlay = () => allInsts(state).filter(x => !isAttachedZone(x.zone));
   const cardOf = x => getCard(x.cardId) || {};
   const pushEntry = (host, cid) => {
     host.stacks = host.stacks || [];
@@ -3817,6 +4199,299 @@ function placeRequirementStacks(state, p, card, inst) {
   }
 }
 
+/* Resolve an AUGMENT customization attaching to its qualifying host. Each
+   card's attach clause is implemented deterministically; the augment stays
+   attached as equipment and shares its host's fate. */
+function resolveAugmentAttach(state, p, augInst, host) {
+  if (!augInst || !host || state.winner !== null) return;
+  const card = getCard(augInst.cardId) || {};
+  const text = card.effect || '';
+  const hostCard = getCard(host.cardId) || {};
+  const pl = state.players[p];
+  augInst.flags = augInst.flags || {};
+  host.flags = host.flags || {};
+  addLog(state, `[Augment] ${card.name} attaches to ${cardName(host.cardId)}.`, 'buff');
+
+  // Secret Code: 1-9-8-7
+  if (/Give that card \+1 JP and make it uNSTOPPABLe if it has 6 or more JP now/i.test(text)) {
+    const wasUnstoppable = getKeywords(state, host).unstoppable;
+    host.jpCounters = (host.jpCounters || 0) + 1;
+    augInst.flags.jpBonusApplied = (augInst.flags.jpBonusApplied || 0) + 1;
+    if (effectiveJp(state, host) >= 6) {
+      host.flags.augmentUnstoppable = true;
+      addLog(state, `${cardName(host.cardId)} gains +1 JP and is Unstoppable (JP ${effectiveJp(state, host)}).`, 'buff');
+      if (wasUnstoppable) {
+        host.flags.unblockable = true;
+        addLog(state, `${cardName(host.cardId)} cannot be blocked by anything.`, 'buff');
+      }
+    } else {
+      addLog(state, `${cardName(host.cardId)} gains +1 JP (JP ${effectiveJp(state, host)}).`, 'buff');
+    }
+  }
+
+  // Royal Lantern / The Blade Of Light: add a Light counter to the host.
+  if (/AUGMENT[^]*Add a "Light" counter to that card/i.test(text) || /Add a "Light" counter to that card and it gains \+1 JP/i.test(text)) {
+    addCounterToInst(state, host, 'Light', 1);
+  }
+
+  // Controlled Shock: deactivate host; setup SCRAP-to-reactivate next turn.
+  if (/AUGMENT an active "Funtime" card in play\. Deactivate that card/i.test(text)) {
+    host.tapped = true;
+    if (typeof onCardDeactivated === 'function') onCardDeactivated(state, host);
+    augInst.flags.controlledShock = true;
+    augInst.flags.controlledShockFromTurn = host.owner === state.active ? state.turnSerial + 2 : state.turnSerial + 1;
+    host.flags.controlledShockAug = augInst.uid;
+    host.flags.skipReady = true;
+    addLog(state, `${cardName(host.cardId)} is deactivated by Controlled Shock.`, 'tap');
+  }
+
+  // What Can We Use?: remember when it was played; the host's death grants power.
+  if (/If it'?s killed on the turn this card is played[^A-Za-z]*Gain 20%/i.test(text)) {
+    augInst.flags.playedTurnSerial = state.turnSerial;
+    augInst.flags.whatCanWeUse = true;
+  }
+
+  // All Of Those Little Souls: persists through opponent's turn.
+  if (/AUGMENT a card you control until the end of your opponent's turn/i.test(text)) {
+    augInst.flags.untilOpponentEnd = true;
+  }
+
+  // Halloween Masks: choose a design present on another card in play.
+  if (/Choose a \[Design\] from other existing cards in play/i.test(text)) {
+    const designs = [];
+    for (const x of allInsts(state)) {
+      if (x.uid === host.uid || isAttachedZone(x.zone)) continue;
+      const xc = getCard(x.cardId) || {};
+      if (xc.design) designs.push(xc.design);
+      const prof = augmentHostProfile(x);
+      for (const d of prof.designs) designs.push(d);
+    }
+    const chosen = designs.find(Boolean) || 'Animatronic';
+    host.flags.augmentChosenDesign = chosen;
+    augInst.flags.chosenDesign = chosen;
+    addLog(state, `Halloween Masks chooses [${chosen}] for ${cardName(host.cardId)}.`, 'buff');
+  }
+
+  // Give Gift Give Life / El Chip's Curse / replacement saves are handled in destroyCard.
+  if (/when a the chosen card would be killed send this to the salvage instead/i.test(text)) {
+    augInst.flags.saveHost = true;
+  }
+
+  // Roxy's Eyes / Cursed Freddy Mask granted clauses are exposed via effectiveClauses.
+  if (/You may change that effect to read/i.test(text)) {
+    augInst.flags.grantedClause = 'ONCE PER TURN: Gain 10% Power';
+  }
+
+  // Monty's Claws: choose a Design; host gets +1 JP while fighting it.
+  if (/\+1 JP while fighting all cards with a \[Design\] of your choice/i.test(text)) {
+    const countMap = new Map();
+    for (const x of allInsts(state)) {
+      if (x.uid === host.uid || isAttachedZone(x.zone)) continue;
+      const d = (getCard(x.cardId) || {}).design;
+      if (!d) continue;
+      const weight = x.owner !== host.owner ? 2 : 1;
+      countMap.set(d, (countMap.get(d) || 0) + weight);
+    }
+    const chosen = Array.from(countMap.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || 'Animatronic';
+    host.flags.montyDesign = chosen;
+    augInst.flags.montyDesign = chosen;
+    addLog(state, `Monty's Claws chooses [${chosen}] for ${cardName(host.cardId)}.`, 'buff');
+  }
+
+  // V.A.N.N.I. Mask: move a Human host off the map, remembering its space.
+  if (/AUGMENT a \[Human\] you control on the map & move it outside of the map/i.test(text)) {
+    const orig = host.zone;
+    if (orig !== 'offMap') {
+      promoteSharedGuests(state, host, orig);
+      for (const z of Object.keys(pl.slots)) if (pl.slots[z] && pl.slots[z].uid === host.uid) pl.slots[z] = null;
+      if (orig === 'persistent') pl.persistent = pl.persistent.filter(x => x.uid !== host.uid);
+      host.zone = 'offMap';
+      if (!pl.offMap.includes(host)) pl.offMap.push(host);
+      host.flags.vananniOriginalZone = orig;
+      augInst.flags.vananni = true;
+      addLog(state, `${cardName(host.cardId)} is moved off the map by V.A.N.N.I. Mask (was ${ZONE_LABEL[orig] || orig}).`, 'card');
+    }
+  }
+
+  // Fox's Curse: counters equal to host cost / 10%.
+  if (/Add a counter to this card for every 10% of its play cost/i.test(text)) {
+    const n = Math.max(0, Math.floor((hostCard.power || 0) / 10));
+    augInst.counters = augInst.counters || {};
+    augInst.counters.blank = n;
+    addLog(state, `${card.name} gains ${n} counter(s).`, 'counter');
+  }
+
+  // Dream Sphere: deactivate host; start-of-turn choice handled in beginTurn.
+  if (/AUGMENT a \[Human\] on your map and deactivate it/i.test(text)) {
+    host.tapped = true;
+    if (typeof onCardDeactivated === 'function') onCardDeactivated(state, host);
+    augInst.flags.dreamSphere = true;
+    host.flags.dreamSphereAug = augInst.uid;
+    addLog(state, `${cardName(host.cardId)} is deactivated by Dream Sphere.`, 'tap');
+  }
+
+  // Fazbear Nanobots: reveal a card in hand and adopt its Design.
+  if (/AUGMENT a card in play- then reveal card in your hand/i.test(text)) {
+    let cid = null;
+    for (let i = pl.hand.length - 1; i >= 0; i--) {
+      const hc = getCard(pl.hand[i]);
+      if (hc && hc.design) { cid = pl.hand[i]; break; }
+    }
+    if (cid == null && pl.hand.length) cid = pl.hand[pl.hand.length - 1];
+    const rc = cid != null ? getCard(cid) : null;
+    if (rc) {
+      addLog(state, `${pl.name} reveals ${rc.name} for Fazbear Nanobots.`, 'archive');
+      if (rc.design) {
+        host.flags.augmentRevealedDesigns = host.flags.augmentRevealedDesigns || [];
+        host.flags.augmentRevealedDesigns.push(rc.design);
+      }
+    }
+  }
+
+  // El Chip's Curse: counters equal to counters on host.
+  if (/Add counters to this card for every counter currently on that card/i.test(text)) {
+    const sum = Object.values(host.counters || {}).reduce((a, b) => a + (b || 0), 0) + (host.jpCounters || 0);
+    augInst.counters = augInst.counters || {};
+    augInst.counters.blank = Math.max(0, sum);
+    addLog(state, `${card.name} gains ${Math.max(0, sum)} counter(s).`, 'counter');
+    if (state.winner === null) maybeKillElChipCurseZero(state, augInst);
+  }
+
+  // Frosted Over: if the host does not deactivate by the end of its owner's
+  // next turn, it cannot attack, block, or use effects until their next turn.
+  if (/AUGMENT a card in play- if that card doesn'?t deactivate by the end of its owner'?s next turn/i.test(text)) {
+    host.flags.frostedOverAug = augInst.uid;
+    augInst.flags.frostedDeadline = state.turn + (host.owner === state.active ? 2 : 1);
+    augInst.flags.hostDeactivatedInWindow = false;
+  }
+
+  // Sound Illusion Disk / Springlock Vest / Nightmare Gas / The Monty Within /
+  // Roxy's Eyes / Chica's Voice Box / Galaxy Mask are exposed continuously via
+  // augmentHostProfile() and effectiveClauses().
+}
+
+/* End-of-turn upkeep for attached AUGMENT cards. */
+function processAugmentEndTurn(state, p) {
+  for (const inst of allInsts(state).slice()) {
+    if (state.winner !== null) return;
+    if (inst.zone !== 'augment' || !inst.hostUid) continue;
+    const host = findInstByUid(state, inst.hostUid);
+    if (!host) continue;
+    const card = getCard(inst.cardId) || {};
+    const text = card.effect || '';
+    // Frosted Over: if the host did not deactivate by the end of its owner's
+    // next turn, lock it out of attacking, blocking, and effects until its
+    // owner's following turn.
+    if (inst.flags && inst.flags.frostedDeadline != null && host.owner === p && state.turn >= inst.flags.frostedDeadline) {
+      if (!inst.flags.hostDeactivatedInWindow) {
+        host.flags = host.flags || {};
+        host.flags.frostedLocked = true;
+        inst.flags.frostedPendingKill = true;
+        inst.flags.frostedTriggered = true;
+        addLog(state, `${card.name}: ${cardName(host.cardId)} never deactivated — it cannot attack, block, or use effects until its next turn.`, 'debuff');
+      } else {
+        addLog(state, `${card.name}: ${cardName(host.cardId)} deactivated in time — its effect does not trigger.`, 'info');
+      }
+      inst.flags.frostedDeadline = null;
+    }
+    if (inst.flags && inst.flags.untilOpponentEnd && oppOf(inst.owner) === p) {
+      destroyCard(state, inst, { effect: true, byPlayer: oppOf(inst.owner) });
+      continue;
+    }
+    if (/At the end of your oppenent'?s turn if you don'?t control a "Charlie" or a "Puppet" card- kill this card/i.test(text) && oppOf(inst.owner) === p) {
+      const has = allInPlay(state, inst.owner).some(x => !isAttachedZone(x.zone) && matchesFilter(state, x, 'Charlie or Puppet'));
+      if (!has) {
+        addLog(state, `Give Gift Give Life: no Charlie or Puppet controlled — ${card.name} is killed.`, 'kill');
+        destroyCard(state, inst, { effect: true, byPlayer: oppOf(inst.owner) });
+      }
+      continue;
+    }
+    if (/At the end of their turn add a -1 JP counter to it\. When that card has 0 JP kill it/i.test(text) && host.owner === p) {
+      host.jpCounters = (host.jpCounters || 0) - 1;
+      addLog(state, `${cardName(host.cardId)} gets -1 JP from ${card.name} (JP now ${effectiveJp(state, host)}).`, 'debuff');
+      if (effectiveJp(state, host) <= 0) {
+        const killedCardId = host.cardId;
+        const hOwner = host.owner;
+        destroyCard(state, host, { effect: true, byPlayer: inst.owner });
+        const stackHost = allInsts(state).find(x => !isAttachedZone(x.zone) && Array.isArray(x.stacks) && x.stacks.length);
+        if (stackHost) {
+          const dpl = state.players[hOwner];
+          const idx = dpl.discard.lastIndexOf(killedCardId);
+          if (idx >= 0) {
+            dpl.discard.splice(idx, 1);
+            stackHost.stacks.push({ cardId: killedCardId, name: cardName(killedCardId) });
+            addLog(state, `${cardName(killedCardId)} is added to ${cardName(stackHost.cardId)}'s STACK by ${card.name}.`, 'card');
+          }
+        }
+      }
+    }
+  }
+}
+
+/* Start-of-turn upkeep for attached AUGMENT cards. */
+function processAugmentStartTurn(state, p) {
+  for (const inst of allInsts(state).slice()) {
+    if (state.winner !== null) return;
+    if (inst.zone !== 'augment' || !inst.hostUid) continue;
+    const host = findInstByUid(state, inst.hostUid);
+    if (!host || host.owner !== p) continue;
+    const card = getCard(inst.cardId) || {};
+    const text = card.effect || '';
+    inst.counters = inst.counters || {};
+    if (/start of your turn:?\s*remove a counter from this card/i.test(text)) {
+      if ((inst.counters.blank || 0) <= 0) {
+        if (/kill both it & the Augmented card/i.test(text)) {
+          destroyCard(state, host, { effect: true, byPlayer: inst.owner });
+          if (state.winner === null && findInstByUid(state, inst.uid)) destroyCard(state, inst, { effect: true, byPlayer: inst.owner });
+        } else {
+          destroyCard(state, inst, { effect: true, byPlayer: inst.owner });
+        }
+        continue;
+      }
+      inst.counters.blank = (inst.counters.blank || 0) - 1;
+      addLog(state, `${card.name} loses a counter (now ${inst.counters.blank}).`, 'counter');
+      if ((inst.counters.blank || 0) <= 0) {
+        if (/kill both it & the Augmented card/i.test(text)) {
+          destroyCard(state, host, { effect: true, byPlayer: inst.owner });
+          if (state.winner === null && findInstByUid(state, inst.uid)) destroyCard(state, inst, { effect: true, byPlayer: inst.owner });
+        } else if (/When it has no counters anymore kill this card/i.test(text)) {
+          destroyCard(state, inst, { effect: true, byPlayer: inst.owner });
+        }
+      }
+      continue;
+    }
+    if (/At the start of your turn you may choose not to reactivate it- if you do draw 1 card/i.test(text)) {
+      if (!host.tapped) {
+        destroyCard(state, inst, { effect: true, byPlayer: inst.owner });
+      } else if (!state.players[inst.owner].deck.length) {
+        addLog(state, `Dream Sphere: ${cardName(host.cardId)} reactivates instead of drawing from an empty deck.`, 'ready');
+        host.tapped = false;
+        if (typeof onCardReactivated === 'function') onCardReactivated(state, host);
+      } else {
+        drawCards(state, inst.owner, 1);
+        const hasMoon = allInPlay(state, inst.owner).some(x => !isAttachedZone(x.zone) && matchesFilter(state, x, 'Moon'));
+        if (hasMoon && state.winner === null) gainPower(state, inst.owner, 20, 'Dream Sphere');
+        addLog(state, `Dream Sphere keeps ${cardName(host.cardId)} deactivated and draws 1.`, 'draw');
+      }
+      continue;
+    }
+    if (/START OF YOUR TURN: Flip a coin\. If tails- the chosen card must attack/i.test(text)) {
+      const heads = Math.random() < 0.5;
+      addLog(state, `The Monty Within flips ${heads ? 'heads' : 'tails'}.`, 'trigger');
+      host.flags = host.flags || {};
+      if (!heads) {
+        host.flags.grantedAggressive = true;
+        host.flags.canAttackActiveThisTurn = true;
+        host.flags.mustAttackThisTurn = true;
+      } else {
+        host.flags.canAttackActiveThisTurn = false;
+        host.flags.mustAttackThisTurn = false;
+      }
+      continue;
+    }
+  }
+}
+
 function resolvePlayZone(state, p, card, zone) {
   if (!card) return { ok: false, error: 'Unknown card.' };
   const allowed = allowedZones(card);
@@ -3827,8 +4502,12 @@ function resolvePlayZone(state, p, card, zone) {
   if (!allowed.includes(zone)) return { ok: false, error: `Cannot be played to ${ZONE_LABEL[zone] || zone}.` };
   if (zone === 'offMap' || zone === 'persistent') return { ok: true };
   const pl = state.players[p];
-  if (pl.slots[zone]) return { ok: false, error: `${ZONE_LABEL[zone]} is occupied.` };
   const a = analyzeCard(card);
+  if (pl.slots[zone]) {
+    if (a.keywords.giant || !shareHostForCard(state, p, card, zone)) {
+      return { ok: false, error: `${ZONE_LABEL[zone]} is occupied.` };
+    }
+  }
   if (a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone)) && !giantPartnerZone(state, p, zone)) {
     return { ok: false, error: 'Giant cards need two adjacent open spaces.' };
   }
@@ -3850,6 +4529,28 @@ function applyBizarreOnPlay(state, p, card, a) {
   pl.discard.push(cid);
   addLog(state, `Bizarre: ${pl.name} discards ${cardName(cid)} to gain 20% Power.`, 'discard');
   gainPower(state, p, 20, `${pl.name} Bizarre trigger`);
+  // Galaxy Mask: when you play a character and use its Bizarre effect, you
+  // may deactivate the augmented character to return a character from salvage.
+  if (!isCharacterCard(card)) return;
+  const galaxy = allInsts(state).find(x => x.zone === 'augment' && x.owner === p &&
+    /Galaxy Mask/i.test(cardName(x.cardId)));
+  if (galaxy && galaxy.hostUid) {
+    const host = findInstByUid(state, galaxy.hostUid);
+    if (host && !host.tapped) {
+      let sidx = -1;
+      for (let i = pl.discard.length - 1; i >= 0; i--) {
+        const c = getCard(pl.discard[i]);
+        if (isCharacterCard(c) && !c.token) { sidx = i; break; }
+      }
+      if (sidx >= 0) {
+        const back = pl.discard.splice(sidx, 1)[0];
+        pl.hand.push(back);
+        host.tapped = true;
+        if (typeof onCardDeactivated === 'function') onCardDeactivated(state, host);
+        addLog(state, `Galaxy Mask: ${cardName(host.cardId)} deactivates to return ${cardName(back)} from Scrap to hand.`, 'trigger');
+      }
+    }
+  }
 }
 
 function playCard(state, p, handIndex, zone, opts = {}) {
@@ -3859,6 +4560,10 @@ function playCard(state, p, handIndex, zone, opts = {}) {
 function playCardInner(state, p, handIndex, zone, opts = {}) {
   if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
   if (state.active !== p) return { ok: false, error: 'Not your turn.' };
+  if (activeRelativePower(state, p) < 0) {
+    maybePassTurn(state, p);
+    return { ok: false, error: 'Power is on your opponent\'s side — turn passes.' };
+  }
   const pl = state.players[p];
   if (handIndex < 0 || handIndex >= pl.hand.length) return { ok: false, error: 'Card not in hand.' };
   const cardId = pl.hand[handIndex];
@@ -3867,19 +4572,26 @@ function playCardInner(state, p, handIndex, zone, opts = {}) {
   if (card.power == null) return { ok: false, error: 'This card cannot be played normally.' };
   const allowed = allowedZones(card);
   if (allowed.includes('attach')) zone = 'attach';
-  const req = requirementHolds(state, p, card, { zone, targetUid: opts.targetUid, handIndex });
+  const a = analyzeCard(card);
+  let host = null;
+  if (zone === 'attach') {
+    if (a.keywords.augment) {
+      host = opts.targetUid ? findInstByUid(state, opts.targetUid) : chooseAugmentHost(state, p, card);
+      if (!host || !augmentHostEligible(state, p, card, host)) {
+        return { ok: false, error: 'Choose a qualifying card to Augment.' };
+      }
+    } else {
+      host = opts.targetUid ? findInstByUid(state, opts.targetUid) : null;
+      const hostZoneOk = host && (LANES.includes(host.zone) || isOfficeZone(host.zone) || host.zone === 'offMap');
+      if (!host || host.owner !== p || !hostZoneOk) {
+        return { ok: false, error: 'Choose one of your characters to wear this Costume.' };
+      }
+    }
+  }
+  const req = requirementHolds(state, p, card, { zone, targetUid: host ? host.uid : opts.targetUid, handIndex });
   if (!req.ok) return { ok: false, error: `Requirement not met: ${req.reason}` };
   const check = resolvePlayZone(state, p, card, zone);
   if (!check.ok) return check;
-  let host = null;
-  if (zone === 'attach') {
-    host = opts.targetUid ? findInstByUid(state, opts.targetUid) : null;
-    const hostZoneOk = host && (LANES.includes(host.zone) || isOfficeZone(host.zone) || host.zone === 'offMap');
-    if (!host || host.owner !== p || !hostZoneOk) {
-      return { ok: false, error: 'Choose one of your characters to wear this Costume.' };
-    }
-  }
-  const a = analyzeCard(card);
   const oneShot = isOneShotCustomization(card);
   const giant = !!a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone));
   const giantAdj = giant ? giantPartnerZone(state, p, zone) : null;
@@ -3891,17 +4603,24 @@ function playCardInner(state, p, handIndex, zone, opts = {}) {
   }
   const inst = createInst(state, cardId, p, zone);
   if (zone === 'attach') {
-    inst.zone = 'wearable';
+    inst.zone = a.keywords.augment ? 'augment' : 'wearable';
     inst.hostUid = host.uid;
+    inst.hostOwner = host.owner;
     host.wearables.push(inst);
-    addLog(state, `${pl.name} plays ${card.name} (Costume) on ${cardName(host.cardId)} for ${card.power}% power.`, 'card');
+    addLog(state, `${pl.name} plays ${card.name} (${a.keywords.augment ? 'Augment' : 'Costume'}) on ${cardName(host.cardId)} for ${card.power}% power.`, 'card');
   } else {
-    placeInst(state, p, inst, zone);
-    if (giant && giantAdj) {
-      inst.span = [zone, giantAdj];
-      pl.slots[giantAdj] = inst;
+    const shareHost = shareHostForCard(state, p, card, zone);
+    if (shareHost) {
+      setupSharedGuest(state, shareHost, inst);
+      addLog(state, `${pl.name} plays ${card.name} into ${ZONE_LABEL[zone]} sharing space with ${cardName(shareHost.cardId)} (Nightmare Gas) for ${card.power}% power.`, 'card');
+    } else {
+      placeInst(state, p, inst, zone);
+      if (giant && giantAdj) {
+        inst.span = [zone, giantAdj];
+        pl.slots[giantAdj] = inst;
+      }
+      addLog(state, `${pl.name} plays ${card.name} to ${ZONE_LABEL[zone]} for ${card.power}% power.`, 'card');
     }
-    addLog(state, `${pl.name} plays ${card.name} to ${ZONE_LABEL[zone]} for ${card.power}% power.`, 'card');
   }
   placeRequirementStacks(state, p, card, inst);
   state.actionSpent = false;
@@ -3915,6 +4634,11 @@ function playCardInner(state, p, handIndex, zone, opts = {}) {
   // Fire when-played triggers on the new card (and any friendly listeners)
   fireTriggers(state, p, 'whenPlayed', inst);
 
+  // AUGMENT equipment stays attached; its attach effects resolve on the host now.
+  if (a.keywords.augment && state.winner === null) {
+    resolveAugmentAttach(state, p, inst, host);
+  }
+
   // One-shot Customizations resolve their passive effect, then go to Scrap.
   if (oneShot && state.winner === null) {
     const ops = a.ops || [];
@@ -3926,29 +4650,253 @@ function playCardInner(state, p, handIndex, zone, opts = {}) {
     }
   }
   if (state.winner === null) {
-    maybePassTurn(state, p, state.actionSpent);
+    maybePassTurn(state, p);
   }
   return { ok: true, inst };
+}
+
+/* Return a V.A.N.N.I. Mask host to its original map slot (or any open map
+   slot, or Scrap if none is open) when the Mask leaves play. */
+function restoreVananniHost(state, augInst, host) {
+  if (!host || host.zone !== 'offMap') return;
+  const pl = state.players[host.owner];
+  if (!pl) return;
+  const orig = host.flags && host.flags.vananniOriginalZone;
+  let dest = null;
+  if (orig && (LANES.includes(orig) || isOfficeZone(orig)) && !pl.slots[orig]) dest = orig;
+  if (!dest) dest = ['leftHall', 'vent', 'rightHall', 'office', 'office2'].find(z => !pl.slots[z]) || null;
+  pl.offMap = pl.offMap.filter(x => x.uid !== host.uid);
+  if (dest) {
+    placeInst(state, host.owner, host, dest);
+    host.zone = dest;
+    addLog(state, `V.A.N.N.I. Mask: ${cardName(host.cardId)} returns to ${ZONE_LABEL[dest]}.`, 'ready');
+  } else {
+    removeInstFromPlay(state, host);
+    host.zone = 'offMap';
+    pl.discard.push(host.cardId);
+    addLog(state, `V.A.N.N.I. Mask: no open space — ${cardName(host.cardId)} goes to Scrap.`, 'kill');
+  }
+}
+
+/* Royal Lantern: when the augmented card attacks or blocks, add a "Light"
+   counter to an adjacent card (deterministic: first adjacent friendly card). */
+function addRoyalLanternLight(state, host, contextLabel) {
+  if (!host || !Array.isArray(host.wearables)) return;
+  const lantern = attachedAugments(host).find(a => /Royal Lantern/i.test(cardName(a.cardId)));
+  if (!lantern) return;
+  const pl = state.players[host.owner];
+  let target = null;
+  if (pl && LANES.includes(host.zone)) {
+    const i = LANES.indexOf(host.zone);
+    for (const z of [LANES[i - 1], LANES[i + 1]].filter(Boolean)) {
+      if (pl.slots[z]) { target = pl.slots[z]; break; }
+    }
+  }
+  if (!target) {
+    target = allInPlay(state, host.owner).find(x => x.uid !== host.uid && !isAttachedZone(x.zone));
+  }
+  if (target) {
+    addCounterToInst(state, target, 'Light', 1);
+    addLog(state, `${cardName(lantern.cardId)} (${contextLabel}) adds a Light counter to ${cardName(target.cardId)}.`, 'counter');
+  }
+}
+
+function maybeKillElChipCurseZero(state, augInst) {
+  if (!augInst || state.winner !== null) return;
+  if (!findInstByUid(state, augInst.uid)) return;
+  const card = getCard(augInst.cardId);
+  if (!card || !/El Chip'?s Curse/i.test(card.name || '')) return;
+  const cnt = Object.values(augInst.counters || {}).reduce((a, b) => a + (b || 0), 0);
+  if (cnt > 0) return;
+  const host = augInst.hostUid ? findInstByUid(state, augInst.hostUid) : null;
+  addLog(state, `${card.name} has no counters — it and the Augmented card are killed.`, 'kill');
+  if (host) destroyCard(state, host, { effect: true, byPlayer: augInst.owner });
+  if (state.winner === null && findInstByUid(state, augInst.uid)) {
+    destroyCard(state, augInst, { effect: true, byPlayer: augInst.owner });
+  }
+}
+
+/* Chica's Voice Box: once per either turn the augmented card's owner may pay
+   30% to negate an opponent's effect that targets that card. */
+function tryNegateChicaVoiceBox(state, target, effectPlayer) {
+  if (!target || state.winner !== null) return false;
+  if (effectPlayer != null && effectPlayer === target.owner) return false;
+  for (const aug of attachedAugments(target)) {
+    if (!aug || aug.owner !== target.owner) continue;
+    const at = (getCard(aug.cardId) || {}).effect || '';
+    if (!/when that card would be targeted with an effect you can pay 30% to negate it/i.test(at)) continue;
+    aug.flags = aug.flags || {};
+    if (aug.flags.negateRound === state.round) continue;
+    aug.flags.negateRound = state.round;
+    spendPower(state, aug.owner, 30, `${cardName(aug.cardId)} negates an effect on ${cardName(target.cardId)}`);
+    addLog(state, `${cardName(aug.cardId)} pays 30% to negate the effect targeting ${cardName(target.cardId)}.`, 'trigger');
+    return true;
+  }
+  return false;
 }
 
 function destroyCard(state, inst, opts = {}) {
   if (!inst || state.winner !== null) return;
   const card = getCard(inst.cardId);
   if (!card) return;
+
+  // Attached AUGMENT cards can have their own leave-play rules.
+  const isAugmentInst = inst.zone === 'augment';
+  if (isAugmentInst) {
+    const text = card.effect || '';
+    const host = inst.hostUid ? findInstByUid(state, inst.hostUid) : null;
+    if (host && inst.flags && inst.flags.jpBonusApplied) {
+      host.jpCounters = (host.jpCounters || 0) - inst.flags.jpBonusApplied;
+      inst.flags.jpBonusApplied = 0;
+      if (/Secret Code/i.test(card.name || '')) {
+        const other = attachedAugments(host).some(a => a.uid !== inst.uid && /Secret Code/i.test(cardName(a.cardId)));
+        if (!other) {
+          host.flags = host.flags || {};
+          host.flags.augmentUnstoppable = false;
+          host.flags.unblockable = false;
+        }
+      }
+    }
+    if (inst.flags && inst.flags.vananni && host) {
+      restoreVananniHost(state, inst, host);
+    }
+    if (/Springlock Vest/i.test(card.name) || /the owner of it takes 1 damage/i.test(text)) {
+      inst.flags = inst.flags || {};
+      const dmgOwner = host ? host.owner : (inst.hostOwner != null ? inst.hostOwner : inst.owner);
+      if (!inst.flags.springlockFired) {
+        inst.flags.springlockFired = true;
+        damagePlayer(state, dmgOwner, 1);
+      }
+    }
+  }
+
   if (opts.effect && analyzeCard(card).immuneEffects) {
     addLog(state, `[Blocked] ${card.name} cannot be removed by effects.`, 'anti');
     return;
   }
-  state._lastKilledCardId = inst.cardId;
-  // Outer Wearable absorbs hits/effects targeting its host first.
-  if (!opts.ignoreWearables && inst.wearables && inst.wearables.length) {
+
+  // Outer Wearable absorbs hits/effects targeting its host first. Augment
+  // equipment is not a Costume and never absorbs hits.
+  if (!opts.ignoreWearables && !isAugmentInst && inst.wearables && inst.wearables.length) {
     const outer = outerWearable(inst);
-    addLog(state, `${cardName(outer.cardId)} (outer Wearable) absorbs the hit meant for ${card.name}.`, 'anti');
-    destroyCard(state, outer, Object.assign({}, opts, { ignoreWearables: true, absorbedFor: inst.uid }));
-    return;
+    if (outer) {
+      addLog(state, `${cardName(outer.cardId)} (outer Wearable) absorbs the hit meant for ${card.name}.`, 'anti');
+      destroyCard(state, outer, Object.assign({}, opts, { ignoreWearables: true, absorbedFor: inst.uid }));
+      return;
+    }
   }
-  // If a host with a worn Costume is destroyed, send remaining wearables to Scrap.
+
+  // Replacement effects from attached AUGMENT equipment when the host would
+  // be killed/removed.
+  if (!isAugmentInst && !opts.bypassAugReplace) {
+    const augs = attachedAugments(inst);
+    // Chica's Voice Box: once per either turn, pay 30% to negate an effect
+    // targeting the augmented card.
+    if (opts.effect && tryNegateChicaVoiceBox(state, inst, opts.byPlayer)) return;
+    // Give Gift Give Life: send this to Scrap instead of the chosen card.
+    for (const aug of augs) {
+      const at = (getCard(aug.cardId) || {}).effect || '';
+      if (/when a the chosen card would be killed send this to the salvage instead/i.test(at)) {
+        addLog(state, `${cardName(aug.cardId)} is sent to Scrap instead of ${card.name}.`, 'anti');
+        destroyCard(state, aug, { effect: true, byPlayer: opts.byPlayer, bypassAugReplace: true });
+        return;
+      }
+    }
+    // El Chip's Curse: SCRAP this card to negate the death (and kill itself
+    // too if it has more counters than the killer's JP x2). Only a character
+    // killer triggers this protection.
+    for (const aug of augs) {
+      const at = (getCard(aug.cardId) || {}).effect || '';
+      const killerCard = opts.killer ? getCard(opts.killer.cardId) : null;
+      if (/SCRAP this card to negate that death instead/i.test(at) && opts.killer && isCharacterCard(killerCard)) {
+        aug.flags = aug.flags || {};
+        if (!aug.flags.negateUsed) {
+          aug.flags.negateUsed = true;
+          const cnt = Object.values(aug.counters || {}).reduce((a, b) => a + (b || 0), 0);
+          const killerJp = effectiveJp(state, opts.killer);
+          destroyCard(state, aug, { scrap: true, effect: true, byPlayer: opts.byPlayer, bypassAugReplace: true });
+          addLog(state, `${cardName(aug.cardId)} SCRAPs itself to negate the death of ${card.name}.`, 'anti');
+          if (!(cnt > killerJp * 2)) return;
+          addLog(state, `${cardName(aug.cardId)} had ${cnt} counters (> ${killerJp * 2}) — ${card.name} is still killed.`, 'kill');
+        }
+      }
+    }
+    // Halloween Masks: a card of the chosen Design killing the host kills the
+    // Mask instead.
+    for (const aug of augs) {
+      const at = (getCard(aug.cardId) || {}).effect || '';
+      if (/would kill the Augmented card you must kill this card instead/i.test(at) && opts.killer) {
+        const chosen = (aug.flags && aug.flags.chosenDesign) || (inst.flags && inst.flags.augmentChosenDesign);
+        if (chosen && matchesFilter(state, opts.killer, chosen)) {
+          addLog(state, `Halloween Masks: ${cardName(aug.cardId)} is killed instead of ${card.name}.`, 'anti');
+          destroyCard(state, aug, { effect: true, byPlayer: opts.byPlayer, bypassAugReplace: true });
+          return;
+        }
+      }
+    }
+  }
+
+  state._lastKilledCardId = inst.cardId;
   const worn = (inst.wearables || []).slice();
+
+  // Springlock Vest: when the host leaves play, its owner takes 1 damage.
+  if (!isAugmentInst) {
+    for (const w of worn) {
+      if (/Springlock Vest/i.test(cardName(w.cardId))) {
+        w.flags = w.flags || {};
+        if (!w.flags.springlockFired) {
+          w.flags.springlockFired = true;
+          damagePlayer(state, inst.owner, 1);
+        }
+      }
+    }
+    // All Of Those Little Souls: an effect killing a [Child] adds +1 JP to the
+    // augmented card while this Customization is in play.
+    if (opts.effect && matchesFilter(state, inst, 'Child')) {
+      for (const w of allInsts(state).slice()) {
+        if (!w || w.zone !== 'augment' || !/All Of Those Little Souls/i.test(cardName(w.cardId))) continue;
+        const h = w.hostUid ? findInstByUid(state, w.hostUid) : null;
+        if (h && h.uid !== inst.uid && findInstByUid(state, h.uid)) {
+          h.jpCounters = (h.jpCounters || 0) + 1;
+          addLog(state, `${cardName(w.cardId)} gives ${cardName(h.cardId)} +1 JP after an effect killed a Child.`, 'buff');
+        }
+      }
+    }
+  }
+
+  // Royal Lantern: augmented character killed a card with a Virus counter.
+  if (opts.killer && (((inst.counters || {}).virus) || 0) > 0) {
+    const killerAugs = attachedAugments(opts.killer);
+    for (const aug of killerAugs) {
+      if (/Royal Lantern/i.test(cardName(aug.cardId))) {
+        const pool = allInsts(state).filter(x => x.uid !== inst.uid && !isAttachedZone(x.zone));
+        const t = pool.find(x => !((x.counters || {}).light)) || pool[0];
+        if (t) {
+          addCounterToInst(state, t, 'Light', 1);
+          addLog(state, `${cardName(aug.cardId)} adds a Light counter to ${cardName(t.cardId)}.`, 'counter');
+        }
+      }
+    }
+  }
+
+  // The Fox's Curse: when an opponent's card kills the augmented [Fox],
+  // kill that card too.
+  if (opts.killer && (opts.byFight || opts.effect) && opts.killer.owner !== inst.owner && !opts.ignoreFoxCurse && (opts._foxDepth || 0) < 3) {
+    const fox = worn.find(w => /The Fox's Curse/i.test(cardName(w.cardId)));
+    if (fox && findInstByUid(state, opts.killer.uid)) {
+      addLog(state, `${cardName(fox.cardId)} takes ${cardName(opts.killer.cardId)} down with it.`, 'kill');
+      destroyCard(state, opts.killer, {
+        effect: true, byPlayer: inst.owner, _foxDepth: (opts._foxDepth || 0) + 1,
+      });
+    }
+  }
+
+  // If a host with a worn Costume/Augment is destroyed, send remaining attached
+  // cards to Scrap, and send any STACK cards to the same destination.
+  // Preserve the stack contents for this resolution so Agony-triggered
+  // ON_KILLED abilities from stacked cards can still fire after removal.
+  inst._frozenStackCards = Array.isArray(inst.stacks) ? inst.stacks.slice() : [];
+  flushStacks(state, inst, 'salvage');
   removeInstFromPlay(state, inst);
   const pl = state.players[inst.owner];
   let wentToSalvage = false;
@@ -3965,31 +4913,57 @@ function destroyCard(state, inst, opts = {}) {
       byPlayer,
       turnSerial: state.turnSerial,
     });
+    state.salvageHistoryThisTurn = state.salvageHistoryThisTurn || [];
+    state.salvageHistoryThisTurn.push({
+      cardId: inst.cardId,
+      owner: inst.owner,
+      byPlayer,
+      turnSerial: state.turnSerial,
+    });
     addLog(state, `${card.name} goes to ${pl.name}'s Scrap pile.`, 'kill');
   }
   for (const w of worn) {
     const wc = getCard(w.cardId);
+    const wOwner = w.owner != null ? w.owner : inst.owner;
+    const wpl = state.players[wOwner] || pl;
+    if (w.zone === 'augment' && /What Can We Use\?/i.test(cardName(w.cardId))) {
+      const sameTurn = w.flags && w.flags.playedTurnSerial === state.turnSerial;
+      gainPower(state, wOwner, sameTurn ? 20 : 10, `${cardName(w.cardId)} (host killed ${sameTurn ? 'this turn' : 'later'})`);
+    }
     if (wc && wc.token) {
       addLog(state, `Token ${wc.name} (worn by ${card.name}) is removed from play.`, 'kill');
     } else {
-      pl.discard.push(w.cardId);
+      wpl.discard.push(w.cardId);
       state.killedThisTurn = state.killedThisTurn || [];
-      state.killedThisTurn.push({ cardId: w.cardId, owner: pl.idx, byPlayer, turnSerial: state.turnSerial });
-      addLog(state, `${cardName(w.cardId)} (worn by ${card.name}) goes to ${pl.name}'s Scrap pile.`, 'kill');
-      if (w.owner != null) fireTriggers(state, w.owner, 'whenKilled', w);
-    }
-  }
-  if (opts.byFight && opts.killer) {
-    const killerCard = getCard(opts.killer.cardId);
-    if (killerCard && /\bAGONY\b/i.test(killerCard.effect || '')) {
-      opts.killer.stacks = opts.killer.stacks || [];
-      opts.killer.stacks.push({ cardId: inst.cardId, name: card.name });
-      addLog(state, `Agony: ${killerCard.name} absorbs ${card.name} as a stack (+1 JP).`, 'trigger');
-      fireTriggers(state, opts.killer.owner, 'agony', opts.killer);
+      state.killedThisTurn.push({ cardId: w.cardId, owner: wOwner, byPlayer, turnSerial: state.turnSerial });
+      state.salvageHistoryThisTurn = state.salvageHistoryThisTurn || [];
+      state.salvageHistoryThisTurn.push({ cardId: w.cardId, owner: wOwner, byPlayer, turnSerial: state.turnSerial });
+      addLog(state, `${cardName(w.cardId)} (worn by ${card.name}) goes to ${wpl.name}'s Scrap pile.`, 'kill');
+      fireTriggers(state, wOwner, 'whenKilled', w);
     }
   }
   // ON_KILLED only fires when the card is sent from play to Scrap (not tokens/retired/discards).
-  if (wentToSalvage) fireTriggers(state, inst.owner, 'whenKilled', inst);
+  if (wentToSalvage) {
+    // WITH LIGHT (e.g. Fury Glamrock Freddy): when one of your cards with a Light
+    // counter is killed while this continuous clause is active, return it to hand
+    // (or gain 10% if returning is not possible), automatically.
+    if (((inst.counters || {}).light || 0) > 0) {
+      const lightSrc = allInsts(state).find(x =>
+        x.uid !== inst.uid && x.owner === inst.owner && activeWithClauses(state, x, 'withLight').some(cl =>
+          /when one of your cards with a ["']?light["']? counter is killed/i.test(cl.text || ''))
+      );
+      if (lightSrc && !card.token) {
+        const idx = pl.discard.lastIndexOf(inst.cardId);
+        if (idx >= 0) pl.discard.splice(idx, 1);
+        pl.hand.push(inst.cardId);
+        addLog(state, `${cardName(lightSrc.cardId)} (With Light) returns ${card.name} to ${pl.name}'s hand.`, 'trigger');
+      } else if (lightSrc) {
+        gainPower(state, lightSrc.owner, 10, `${cardName(lightSrc.cardId)} (With Light)`);
+      }
+    }
+    fireTriggers(state, inst.owner, 'whenKilled', inst);
+  }
+  inst._frozenStackCards = null;
 }
 
 /* ==========================================================================
@@ -4001,6 +4975,113 @@ const SOURCE_ONLY_TRIGGERS = new Set([
   'whenBlocking', 'whenFighting', 'agony', 'uponVirus', 'uponLight',
 ]);
 
+function parseGrantedClauses(text) {
+  const raw = String(text || '').replace(/\bANGOY\b/gi, 'AGONY');
+  const { clauses, passive } = splitClauses(raw);
+  const out = [];
+  const make = (cl) => {
+    const copy = Object.assign({}, cl);
+    copy.ops = parseOps(copy.text);
+    copy.scrap = /\bscrap this (?:card|character|one)\b/i.test(copy.text);
+    return copy;
+  };
+  if (passive && passive.trim()) {
+    const ptext = passive.trim();
+    if (!clauses.length) {
+      // Agony abilities without an explicit timing label are normally
+      // activated ("You may remove ... to ...") or continuous effects.
+      let trigger = 'agonyPassive';
+      let label = 'Agony (Passive)';
+      if (/^(?:you may|choose|remove|move|discard|pay|draw|deal|gain|heal|add|deactivate|reactivate|kill|play|place|take|flip)\b/i.test(ptext) ||
+          /\bto (?:reactivate|deal|gain|heal|draw|kill|play|move|add)\b/i.test(ptext)) {
+        trigger = 'opt';
+        label = 'Agony';
+      } else if (/^when\b/i.test(ptext)) {
+        if (/would be killed|is killed|killed\b/i.test(ptext)) trigger = 'whenKilled';
+        else if (/attacks?\b/i.test(ptext) && /blocks?\b/i.test(ptext)) trigger = 'afterAttacking';
+        else if (/attacks?\b/i.test(ptext)) trigger = 'whenAttacking';
+        else if (/blocks?\b/i.test(ptext)) trigger = 'whenBlocking';
+        else trigger = 'agonyPassive';
+        label = 'Agony (' + trigger + ')';
+      }
+      out.push(make({ trigger, label, text: ptext, uses: 1 }));
+    } else {
+      // Passive prefix attached to labelled trigger(s), e.g. "Cards have -1 JP
+      // while blocking this card's attacks. START OF YOUR TURN: ...".
+      out.push(make({ trigger: 'agonyPassive', label: 'Agony (Passive)', text: ptext, uses: 1 }));
+    }
+  }
+  for (const cl of clauses) out.push(make(cl));
+  return out;
+}
+
+/* All clauses a card copy currently has access to: its printed clauses plus
+   its own Agony body and Agony-granted abilities from cards in its STACK. */
+function effectiveClauses(state, inst) {
+  if (!inst) return [];
+  const card = getCard(inst.cardId);
+  const out = [];
+  const grantFromCard = (sourceCard, sourceUid, stackIndex) => {
+    if (!sourceCard) return;
+    const an = analyzeCard(sourceCard);
+    for (const cl of an.clauses) {
+      if (cl.trigger !== 'agony') continue;
+      for (const sub of parseGrantedClauses(cl.text)) {
+        sub.grantedBy = sourceCard.name;
+        sub.grantedFromUid = sourceUid || null;
+        sub.sourceCardId = sourceCard.id;
+        if (stackIndex != null) sub.grantedStackIndex = stackIndex;
+        out.push(sub);
+      }
+    }
+  };
+  if (card) {
+    const an = analyzeCard(card);
+    const augs = typeof attachedAugments === 'function' ? attachedAugments(inst) : [];
+    const cursedMask = augs.some(a => /You may change that effect to read/i.test((getCard(a.cardId) || {}).effect || ''));
+    let replacedOpt = false;
+    for (const cl of an.clauses) {
+      if (cl.trigger === 'agony') {
+        grantFromCard(card, inst.uid, null);
+      } else if (cursedMask && cl.trigger === 'opt' && !replacedOpt) {
+        // Cursed Freddy Mask: change that {Per Turn} effect to read
+        // "{Once Per Turn: Gain 10% Power}".
+        const sub = parseGrantedClauses('ONCE PER TURN: Gain 10% Power').find(x => x.trigger === 'opt');
+        if (sub) { sub.grantedBy = 'Cursed Freddy Mask'; sub.grantedFromUid = inst.uid; out.push(sub); replacedOpt = true; continue; }
+        out.push(Object.assign({}, cl));
+      } else {
+        out.push(Object.assign({}, cl));
+      }
+    }
+    // Attached AUGMENT cards can grant the host triggered/activated text
+    // (e.g. Roxy's Eyes: "That card gains this effect: WHEN ATTACKING: ...").
+    for (const a of augs) {
+      const ac = getCard(a.cardId);
+      const at = (ac && ac.effect) || '';
+      const gm = at.match(/gains this effect:\s*([^\n]+?)(?:\.(?:\s|$)|$)/i);
+      if (gm) {
+        for (const sub of parseGrantedClauses(gm[1])) {
+          sub.grantedBy = ac.name;
+          sub.grantedFromUid = a.uid;
+          out.push(sub);
+        }
+      }
+    }
+  }
+  const stackEntries = (Array.isArray(inst.stacks) && inst.stacks.length)
+    ? inst.stacks
+    : (Array.isArray(inst._frozenStackCards) ? inst._frozenStackCards : []);
+  if (stackEntries.length) {
+    stackEntries.forEach((entry, i) => {
+      const cid = typeof entry === 'string' ? entry : entry && entry.cardId;
+      const sc = getCard(cid);
+      if (sc) grantFromCard(sc, `${inst.uid}:stack:${i}`, i);
+    });
+  }
+  out.forEach((cl, i) => { cl._idx = i; });
+  return out;
+}
+
 function addCounterToInst(state, inst, name, n, max) {
   if (!inst || !n) return;
   const key = counterKey(name);
@@ -4009,10 +5090,20 @@ function addCounterToInst(state, inst, name, n, max) {
   let add = n;
   if (max != null && cur + add > max) add = Math.max(0, max - cur);
   if (!add) { addLog(state, `${cardName(inst.cardId)} is at its counter limit (${max}).`, 'counter'); return; }
-  inst.counters[key] = cur + add;
+  if (add < 0) {
+    inst.counters[key] = Math.max(0, cur + add);
+    addLog(state, `${cardName(inst.cardId)} loses ${-add} ${counterLabel(key)} counter (now ${inst.counters[key]}).`, 'counter');
+    return;
+  }
+  // Add one at a time so UPON_VIRUS / UPON_LIGHT triggers fire every time a
+  // counter is added while the continuous WITH_* clause requires count >= 1.
+  for (let i = 0; i < add; i++) {
+    inst.counters[key] = (inst.counters[key] || 0) + 1;
+    if (key === 'virus') fireTriggers(state, inst.owner, 'uponVirus', inst);
+    else if (key === 'light') fireTriggers(state, inst.owner, 'uponLight', inst);
+    if (state.winner !== null) break;
+  }
   addLog(state, `${cardName(inst.cardId)} gains ${add} ${counterLabel(key)} counter${Math.abs(add) === 1 ? '' : 's'} (now ${inst.counters[key]}).`, 'counter');
-  if (key === 'virus' && add > 0) fireTriggers(state, inst.owner, 'uponVirus', inst);
-  if (key === 'light' && add > 0) fireTriggers(state, inst.owner, 'uponLight', inst);
 }
 
 function removeCounterFromInst(state, inst, name, n = 1) {
@@ -4041,8 +5132,8 @@ function removeCounterFromInst(state, inst, name, n = 1) {
 
 function autoPickTarget(state, p, op, sourceInst) {
   const opp = oppOf(p);
-  const oppCards = allInPlay(state, opp).filter(x => x.zone !== 'wearable');
-  const ownCards = allInPlay(state, p).filter(x => x.zone !== 'wearable');
+  const oppCards = allInPlay(state, opp).filter(x => !isAttachedZone(x.zone));
+  const ownCards = allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
   const desc = arr => arr.slice().sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
   const asc = arr => arr.slice().sort((a, b) => effectiveJp(state, a) - effectiveJp(state, b));
   const pick = (arr, filter) => {
@@ -4094,11 +5185,13 @@ function openZoneFor(state, p, card, excludeZone) {
   const a = analyzeCard(card);
   if (allowed.includes('persistent')) return 'persistent';
   if (allowed.includes('attach')) {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && x.uid && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'));
+    if (a.keywords.augment) return chooseAugmentHost(state, p, card) ? 'attach' : null;
+    const hosts = allInPlay(state, p).filter(x => !isAttachedZone(x.zone) && x.zone !== 'persistent' && x.uid && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'));
     return hosts.length ? 'attach' : null;
   }
   for (const z of LANES) {
-    if (!allowed.includes(z) || pl.slots[z] || z === excludeZone) continue;
+    if (!allowed.includes(z) || z === excludeZone) continue;
+    if (pl.slots[z] && (!shareHostForCard(state, p, card, z) || a.keywords.giant)) continue;
     if (a.keywords.giant) {
       const partner = (ADJACENT_LANES[z] || []).find(az => !pl.slots[az] && az !== excludeZone);
       if (!partner) continue;
@@ -4106,7 +5199,8 @@ function openZoneFor(state, p, card, excludeZone) {
     return z;
   }
   for (const z of OFFICE_ZONES) {
-    if (!allowed.includes(z) || pl.slots[z] || z === excludeZone) continue;
+    if (!allowed.includes(z) || z === excludeZone) continue;
+    if (pl.slots[z] && (!shareHostForCard(state, p, card, z) || a.keywords.giant)) continue;
     if (a.keywords.giant) {
       const other = z === 'office' ? 'office2' : 'office';
       if (pl.slots[other] || other === excludeZone) continue;
@@ -4126,7 +5220,7 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
   const a = analyzeCard(card);
   if (zone !== 'attach' && zone !== 'persistent' && zone !== 'offMap') {
     const allowed = allowedZones(card);
-    let zoneOk = allowed.includes(zone) && !pl.slots[zone];
+    let zoneOk = allowed.includes(zone) && (!pl.slots[zone] || (shareHostForCard(state, p, card, zone) && !a.keywords.giant));
     if (zoneOk && a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone))) {
       if (LANES.includes(zone)) zoneOk = !!(ADJACENT_LANES[zone] || []).find(az => !pl.slots[az]);
       else zoneOk = !pl.slots[zone === 'office' ? 'office2' : 'office'];
@@ -4136,14 +5230,22 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
   }
   const inst = createInst(state, cardId, p, zone);
   let host = null;
+  const shareHost = (zone !== 'attach' && zone !== 'persistent' && zone !== 'offMap') ? shareHostForCard(state, p, card, zone) : null;
   if (zone === 'attach') {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
-      .sort((a2, b2) => effectiveJp(state, b2) - effectiveJp(state, a2));
-    host = hosts[0];
+    if (a.keywords.augment) {
+      host = chooseAugmentHost(state, p, card);
+    } else {
+      const hosts = allInPlay(state, p).filter(x => !isAttachedZone(x.zone) && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
+        .sort((a2, b2) => effectiveJp(state, b2) - effectiveJp(state, a2));
+      host = hosts[0] || null;
+    }
     if (!host) return null;
-    inst.zone = 'wearable';
+    inst.zone = a.keywords.augment ? 'augment' : 'wearable';
     inst.hostUid = host.uid;
+    inst.hostOwner = host.owner;
     host.wearables.push(inst);
+  } else if (shareHost) {
+    setupSharedGuest(state, shareHost, inst);
   } else {
     placeInst(state, p, inst, zone);
     if (a.keywords.giant && (LANES.includes(zone) || isOfficeZone(zone))) {
@@ -4166,6 +5268,13 @@ function putCardIntoPlay(state, p, cardId, discount, sourceInst, preferredZone) 
   addLog(state, `${pl.name} plays ${card.name} to ${ZONE_LABEL[inst.zone] || 'the map'} for ${cost}% power.`, 'card');
   applyBizarreOnPlay(state, p, card, a);
   fireTriggers(state, p, 'whenPlayed', inst);
+  if (a.keywords.augment && state.winner === null) {
+    if (typeof resolveAugmentAttach === 'function') {
+      resolveAugmentAttach(state, p, inst, host);
+    } else if (a.ops && a.ops.length) {
+      executeOps(state, p, a.ops, inst, { targetUid: host ? host.uid : null, augmentHostUid: host ? host.uid : null });
+    }
+  }
   // One-shot Customizations resolve and move to Scrap.
   if (isOneShotCustomization(card) && state.winner === null) {
     if (a.ops && a.ops.length) executeOps(state, p, a.ops, inst, {});
@@ -4228,6 +5337,8 @@ function bounceInst(state, inst) {
   if (!inst) return;
   const cid = inst.cardId;
   const owner = inst.owner;
+  flushStacks(state, inst, 'hand');
+  if (typeof detachAttachmentsOnLeave === 'function') detachAttachmentsOnLeave(state, inst);
   removeInstFromPlay(state, inst);
   state.players[owner].hand.push(cid);
   addLog(state, `${cardName(cid)} returns to ${pName(state, owner)}'s hand.`, 'salvage');
@@ -4281,8 +5392,8 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     }
     return autoPickTarget(state, p, op, sourceInst);
   };
-  const ownCards = () => allInPlay(state, p).filter(x => x.zone !== 'wearable');
-  const oppCards = () => allInPlay(state, opp).filter(x => x.zone !== 'wearable');
+  const ownCards = () => allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
+  const oppCards = () => allInPlay(state, opp).filter(x => !isAttachedZone(x.zone));
   const scopedList = (scope, filter) => {
     let list;
     if (scope === 'allOpp' || scope === 'opp') list = oppCards();
@@ -4295,6 +5406,18 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     if (filter) list = list.filter(x => matchesFilter(state, x, filter));
     return list;
   };
+
+  // Chica's Voice Box: a single-target effect from an opponent targeting the
+  // augmented card is negated automatically by paying 30% (once per either
+  // turn). destroyCard() applies the same protection with its own guard.
+  const CHICA_TARGET_OPS = new Set(['debuffTarget', 'deactivateTarget', 'destroyTarget', 'bounceTarget', 'moveTarget', 'addCounter', 'removeCounter', 'buffTarget', 'reactivateTarget']);
+  if (CHICA_TARGET_OPS.has(op.type) && typeof tryNegateChicaVoiceBox === 'function') {
+    const scope = op.scope || 'target';
+    if (scope === 'target' || scope === 'opp' || scope === 'own' || scope === 'self') {
+      const t = targetInst();
+      if (t && t.owner !== p && tryNegateChicaVoiceBox(state, t, p)) return;
+    }
+  }
 
   switch (op.type) {
     case 'draw': drawCards(state, p, op.n); break;
@@ -4396,15 +5519,15 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     case 'moveCounter': {
       const from = sourceInst || allInsts(state).find(x => Object.values(x.counters || {}).some(v => v > 0));
       if (!from) break;
-      const others = allInsts(state).filter(x => x !== from && x.zone !== 'wearable');
+      const others = allInsts(state).filter(x => x !== from && !isAttachedZone(x.zone));
       const to = others[0] || from;
       const key = op.name ? counterKey(op.name) : '';
       const srcKey = key && (from.counters[key] || 0) > 0 ? key : Object.keys(from.counters || {}).find(k => from.counters[k] > 0);
       if (srcKey) {
-        from.counters[srcKey] = Math.max(0, from.counters[srcKey] - op.n);
-        to.counters = to.counters || {};
-        to.counters[srcKey] = (to.counters[srcKey] || 0) + op.n;
-        addLog(state, `${label}: moves ${op.n} ${counterLabel(srcKey)} counter to ${cardName(to.cardId)}.`, 'counter');
+        const moved = Math.min(op.n, from.counters[srcKey] || 0);
+        from.counters[srcKey] = Math.max(0, from.counters[srcKey] - moved);
+        addCounterToInst(state, to, srcKey, moved);
+        addLog(state, `${label}: moves ${moved} ${counterLabel(srcKey)} counter to ${cardName(to.cardId)}.`, 'counter');
       } else if ((from.jpCounters || 0) > 0) {
         from.jpCounters -= op.n;
         to.jpCounters = (to.jpCounters || 0) + op.n;
@@ -4413,30 +5536,54 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       break;
     }
     case 'deactivateSelf':
-      if (sourceInst) { sourceInst.tapped = true; addLog(state, `${cardName(sourceInst.cardId)} deactivates.`, 'tap'); }
+      if (sourceInst) {
+        sourceInst.tapped = true;
+        addLog(state, `${cardName(sourceInst.cardId)} deactivates.`, 'tap');
+        if (typeof onCardDeactivated === 'function') onCardDeactivated(state, sourceInst);
+      }
       break;
     case 'reactivateSelf':
-      if (sourceInst) { sourceInst.tapped = false; addLog(state, `${cardName(sourceInst.cardId)} reactivates.`, 'ready'); }
+      if (sourceInst) {
+        sourceInst.tapped = false;
+        addLog(state, `${cardName(sourceInst.cardId)} reactivates.`, 'ready');
+        if (typeof onCardReactivated === 'function') onCardReactivated(state, sourceInst);
+      }
       break;
     case 'deactivateTarget': {
       const t = targetInst();
-      if (t) { t.tapped = true; addLog(state, `${cardName(t.cardId)} is deactivated.`, 'tap'); }
+      if (t) {
+        const wasTapped = t.tapped;
+        t.tapped = true;
+        addLog(state, `${cardName(t.cardId)} is deactivated.`, 'tap');
+        if (!wasTapped && typeof onCardDeactivated === 'function') onCardDeactivated(state, t);
+      }
       break;
     }
     case 'reactivateTarget': {
       const t = targetInst();
-      if (t) { t.tapped = false; addLog(state, `${cardName(t.cardId)} is reactivated.`, 'ready'); }
+      if (t) {
+        t.tapped = false;
+        addLog(state, `${cardName(t.cardId)} is reactivated.`, 'ready');
+        if (typeof onCardReactivated === 'function') onCardReactivated(state, t);
+      }
       break;
     }
     case 'deactivateAll': {
       const list = scopedList(op.scope, op.filter);
-      for (const x of list) x.tapped = true;
+      for (const x of list) {
+        const wasTapped = x.tapped;
+        x.tapped = true;
+        if (!wasTapped && typeof onCardDeactivated === 'function') onCardDeactivated(state, x);
+      }
       addLog(state, `${label}: ${list.length} card(s) deactivated.`, 'tap');
       break;
     }
     case 'reactivateAll': {
       const list = scopedList(op.scope, op.filter);
-      for (const x of list) x.tapped = false;
+      for (const x of list) {
+        x.tapped = false;
+        if (typeof onCardReactivated === 'function') onCardReactivated(state, x);
+      }
       addLog(state, `${label}: ${list.length} card(s) reactivated.`, 'ready');
       break;
     }
@@ -4445,13 +5592,13 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       break;
     case 'destroyTarget': {
       const t = targetInst();
-      if (t) destroyCard(state, t, { effect: true, byPlayer: p });
+      if (t) destroyCard(state, t, { effect: true, byPlayer: p, killer: sourceInst || null });
       else addLog(state, `${label}: no valid target to destroy.`, 'info');
       break;
     }
     case 'destroyAll': {
       const list = scopedList(op.scope, op.filter).slice();
-      for (const x of list) { if (state.winner === null) destroyCard(state, x, { effect: true, byPlayer: p }); }
+      for (const x of list) { if (state.winner === null) destroyCard(state, x, { effect: true, byPlayer: p, killer: sourceInst || null }); }
       break;
     }
     case 'discard': {
@@ -4497,6 +5644,15 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       const top = pl.deck.splice(pl.deck.length - n, n).reverse();
       pl.deck.unshift(...top);
       addLog(state, `${pl.name} reveals ${top.map(c => cardName(c)).join(', ')} and Archives ${n === 1 ? 'it' : 'them'} to the bottom of the deck.`, 'archive');
+      break;
+    }
+    case 'revealBothDecks': {
+      const names = [0, 1].map(q => {
+        const qpl = state.players[q];
+        const top = qpl && qpl.deck.length ? getCard(qpl.deck[qpl.deck.length - 1]) : null;
+        return top ? top.name : 'nothing';
+      });
+      addLog(state, `${pl.name} reveals the top card of both decks (${pName(state, 0)}: ${names[0]}; ${pName(state, 1)}: ${names[1]}) and keeps both on top.`, 'archive');
       break;
     }
     case 'reveal': {
@@ -4587,6 +5743,8 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       state._chainRetrieved[key] = true;
       const cid = sourceInst.cardId;
       const owner = sourceInst.owner;
+      flushStacks(state, sourceInst, 'hand');
+      detachAttachmentsOnLeave(state, sourceInst);
       removeInstFromPlay(state, sourceInst);
       state.players[owner].hand.push(cid);
       addLog(state, `${cardName(cid)} returns to ${pName(state, owner)}'s hand.`, 'salvage');
@@ -4596,6 +5754,8 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
       if (!sourceInst) break;
       const cid = sourceInst.cardId;
       const owner = sourceInst.owner;
+      flushStacks(state, sourceInst, 'deckBottom');
+      detachAttachmentsOnLeave(state, sourceInst);
       removeInstFromPlay(state, sourceInst);
       state.players[owner].deck.unshift(cid);
       addLog(state, `${cardName(cid)} returns to the bottom of ${pName(state, owner)}'s deck.`, 'archive');
@@ -4692,10 +5852,17 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     }
     case 'discardFromStack': {
       if (!sourceInst || !sourceInst.stacks || !sourceInst.stacks.length) break;
-      const popped = sourceInst.stacks.pop();
-      const cid = typeof popped === 'string' ? popped : popped.cardId;
-      state.players[sourceInst.owner].discard.push(cid);
-      addLog(state, `${cardName(cid)} is discarded from ${cardName(sourceInst.cardId)}'s stack.`, 'discard');
+      const count = Math.min(op.n || 1, sourceInst.stacks.length);
+      for (let i = 0; i < count; i++) {
+        const popped = sourceInst.stacks.pop();
+        const cid = typeof popped === 'string' ? popped : popped.cardId;
+        if (getCard(cid) && getCard(cid).token) {
+          addLog(state, `Token ${cardName(cid)} is removed from ${cardName(sourceInst.cardId)}'s stack.`, 'kill');
+          continue;
+        }
+        state.players[sourceInst.owner].discard.push(cid);
+        addLog(state, `${cardName(cid)} is removed from ${cardName(sourceInst.cardId)}'s stack to Scrap.`, 'discard');
+      }
       break;
     }
     case 'grantKeyword': {
@@ -4726,14 +5893,19 @@ function applyOp(state, p, op, sourceInst, ctx = {}) {
     case 'negate':
       addLog(state, `${label}: effect negated / prevented.`, 'trigger');
       break;
-    case 'augment':
-      addLog(state, `${label}: card is augmented.`, 'buff');
+    case 'augment': {
+      const t = targetInst();
+      addLog(state, `${label}: ${t ? cardName(t.cardId) : 'card'} is augmented.`, 'buff');
       break;
+    }
     case 'flipSelf':
       addLog(state, `${label}: flips over.`, 'trigger');
       break;
     case 'enterTapped':
-      if (sourceInst) sourceInst.tapped = true;
+      if (sourceInst) {
+        sourceInst.tapped = true;
+        if (typeof onCardDeactivated === 'function') onCardDeactivated(state, sourceInst);
+      }
       break;
     case 'skipReady':
       if (sourceInst) { sourceInst.flags = sourceInst.flags || {}; sourceInst.flags.skipReady = true; }
@@ -4810,15 +5982,15 @@ function fireTriggers(state, p, triggerName, sourceInst, ctx = {}) {
       if (state.winner !== null) break;
       const card = getCard(inst.cardId);
       if (!card) continue;
-      const a = analyzeCard(card);
-      const list = (a.triggers && a.triggers[triggerName]) || [];
+      const list = effectiveClauses(state, inst).filter(cl => cl.trigger === triggerName);
       if (!list.length) continue;
       const owner = inst.owner != null ? inst.owner : p;
       for (const cl of list) {
         if (state.winner !== null) break;
-        const key = `${inst.uid}:${triggerName}:${state.turnSerial}`;
+        const key = `${inst.uid}:${triggerName}:${cl._idx != null ? cl._idx : 0}:${state.turnSerial}`;
         state.triggerCounts[key] = (state.triggerCounts[key] || 0) + 1;
-        if (state.triggerCounts[key] > 4) {
+        const cap = (triggerName === 'uponVirus' || triggerName === 'uponLight') ? 50 : 8;
+        if (state.triggerCounts[key] > cap) {
           addLog(state, `[Anti-Recursion] Blocked repeated ${cl.label} trigger on ${card.name}.`, 'anti');
           continue;
         }
@@ -4835,7 +6007,112 @@ function fireTriggers(state, p, triggerName, sourceInst, ctx = {}) {
 /* ==========================================================================
    FCG V3 — RULES ENGINE (part 5/5): combat, turns, mulligan, abilities
    ========================================================================== */
-function attackSourceLanes(state, attacker, chosenLane) {
+function activeWithClauses(state, inst, trigger) {
+  if (!inst) return [];
+  const c = inst.counters || {};
+  if (trigger === 'withVirus') {
+    if ((c.virus || 0) <= 0) return [];
+  } else if (trigger === 'withLight') {
+    if ((c.light || 0) <= 0) return [];
+  }
+  return effectiveClauses(state, inst).filter(cl => cl.trigger === trigger);
+}
+
+function withVirusDualActive(state, inst) {
+  return activeWithClauses(state, inst, 'withVirus').some(cl => /two sep\w*rate cards/i.test(cl.text || ''));
+}
+
+function combatJpPair(state, a, b) {
+  let ja = effectiveJp(state, a);
+  let jb = effectiveJp(state, b);
+  const textA = effectiveRuleText(state, a);
+  const textB = effectiveRuleText(state, b);
+  for (const cl of activeWithClauses(state, a, 'withLight')) {
+    if (/fights?.*-1 JP for the fight/i.test(cl.text || '')) jb -= 1;
+  }
+  for (const cl of activeWithClauses(state, b, 'withLight')) {
+    if (/fights?.*-1 JP for the fight/i.test(cl.text || '')) ja -= 1;
+  }
+  if (/Cards have -1 JP while blocking this card'?s attacks/i.test(textA)) jb -= 1;
+  if (/Cards have -1 JP while blocking this card'?s attacks/i.test(textB)) ja -= 1;
+  // Extra +1 JP when fighting while wearing a Costume or holding a Stack.
+  const stackClause = /If this card is WEARING another card or has a card in its STACK, it has \+1 JP and \+1 more JP when fighting/i;
+  if (stackClause.test(textA) && (outerWearable(a) || (a.stacks || []).length)) ja += 1;
+  if (stackClause.test(textB) && (outerWearable(b) || (b.stacks || []).length)) jb += 1;
+  // Monty's Claws: +1 JP while fighting cards with the chosen Design.
+  for (const aug of attachedAugments(a)) {
+    if (/Monty'?s Claws/i.test(cardName(aug.cardId))) {
+      const d = (aug.flags && aug.flags.montyDesign) || (a.flags && a.flags.montyDesign);
+      if (d && b && matchesFilter(state, b, d)) ja += 1;
+    }
+  }
+  for (const aug of attachedAugments(b)) {
+    if (/Monty'?s Claws/i.test(cardName(aug.cardId))) {
+      const d = (aug.flags && aug.flags.montyDesign) || (b.flags && b.flags.montyDesign);
+      if (d && a && matchesFilter(state, a, d)) jb += 1;
+    }
+  }
+  return { jpA: Math.max(0, ja), jpD: Math.max(0, jb) };
+}
+
+/* The Blade Of Light: when the augmented card fights a card with a Virus
+   counter, deal 1 damage and gain 10%. */
+function processAugmentFight(state, fighter, opponent) {
+  if (!fighter || !opponent || state.winner !== null) return;
+  if ((((opponent.counters || {}).virus) || 0) <= 0) return;
+  for (const aug of attachedAugments(fighter)) {
+    if (/The Blade Of Light/i.test(cardName(aug.cardId))) {
+      addLog(state, `${cardName(aug.cardId)}: ${cardName(fighter.cardId)} fought a Virus card — deal 1 damage and gain 10%.`, 'trigger');
+      damagePlayer(state, oppOf(fighter.owner), 1);
+      if (state.winner === null) gainPower(state, fighter.owner, 10, `${cardName(aug.cardId)} trigger`);
+    }
+  }
+}
+
+function attackerAllowsActiveTarget(state, attacker, target) {
+  if (!target) return true;
+  const card = getCard(attacker.cardId);
+  const text = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, attacker) : ((card && card.effect) || '');
+  const tc = target ? (getCard(target.cardId) || {}) : {};
+  if (attacker.flags && attacker.flags.canAttackActiveThisTurn) return true;
+  if (/cannot Target Attack Deactivated cards/i.test(text)) return true;
+  if (/may Target Attack any Deactivated Character on the Map/i.test(text)) return false;
+  let m = text.match(/may attack active (\d+) JP cards? in (?:its|his|their) path/i);
+  if (m) return effectiveJp(state, target) === parseInt(m[1], 10);
+  if (/may attack active cards? in (?:its|his|their) path/i.test(text)) return true;
+  if (/can Target Attack Active cards? in (?:its|his|their) path/i.test(text)) return true;
+  if (/may attack Active cards? in (?:its|his) path/i.test(text)) return true;
+  if (/may attack active cards? with a "Virus" or "Light" counter/i.test(text)) {
+    return ((target.counters || {}).virus || 0) > 0 || ((target.counters || {}).light || 0) > 0;
+  }
+  if (/may attack any card with a "Virus" counter/i.test(text)) return ((target.counters || {}).virus || 0) > 0;
+  if (/can attack any card on the map with a -JP counter/i.test(text)) {
+    return (target.jpCounters || 0) < 0;
+  }
+  if (/may attack any Active cards? in it path which share a \[Design\] or \[Type\] with a card in this card'?s STACK/i.test(text)) {
+    const stackCards = (attacker.stacks || []).map(s => getCard(typeof s === 'string' ? s : s.cardId)).filter(Boolean);
+    return stackCards.some(sc => (sc.design && tc.design && sc.design === tc.design) || (sc.type && tc.type && sc.type === tc.type));
+  }
+  if (/may Target Attack any cards on the map with/i.test(text)) return true;
+  if (/may Target Attack a card with the same Design or Type on the map/i.test(text)) return true;
+  if (/it may attack Active cards in its path/i.test(text)) return true;
+  return false;
+}
+
+function attackerIgnoresTargetPathing(state, attacker, target) {
+  const card = getCard(attacker.cardId);
+  const text = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, attacker) : ((card && card.effect) || '');
+  if (/Target Attacks ignore normal pathing/i.test(text) && target && target.tapped) return true;
+  if (/may attack any card with a "Virus" counter/i.test(text)) return true;
+  if (/can attack any card on the map with a -JP counter/i.test(text)) return true;
+  if (/may Target Attack any cards on the map/i.test(text)) return true;
+  if (/may Target Attack a card with the same Design or Type on the map/i.test(text)) return true;
+  if (/may attack any Active cards? in it path/i.test(text)) return true;
+  if (/may attack Active cards in its path/i.test(text)) return true;
+  return false;
+}
+
+function attackSourceLanes(state, attacker, chosenLane, opts = {}) {
   if (!attacker) return [];
   const card = getCard(attacker.cardId);
   const a = card ? analyzeCard(card) : null;
@@ -4847,16 +6124,27 @@ function attackSourceLanes(state, attacker, chosenLane) {
     let lanes = [];
     if (Array.isArray(attacker.span) && attacker.span.length >= 2) {
       lanes = attacker.span.filter(z => LANES.includes(z)).slice(0, 2);
-    } else {
+    }
+    if (!lanes.length && LANES.includes(zone)) {
       const own = state.players[attacker.owner];
       const adj = ADJACENT_LANES[zone] || [];
       const partner = adj.find(z => own && own.slots[z] === attacker);
       if (partner) lanes = [zone, partner];
-      else if (LANES.includes(zone)) lanes = [zone];
+      else lanes = [zone];
     }
     if (lanes.length) return lanes;
-    // A Giant occupying the two Office slots chooses one lane when it attacks.
-    if (isOfficeZone(zone)) return LANES.includes(chosenLane) ? [chosenLane] : [];
+    // A Giant occupying the two Office slots chooses 2 lanes when it attacks.
+    if (isOfficeZone(zone)) {
+      if (Array.isArray(opts.lanes)) {
+        const valid = Array.from(new Set(opts.lanes.filter(z => LANES.includes(z))));
+        if (valid.length) return valid.slice(0, 2);
+      }
+      if (LANES.includes(chosenLane)) {
+        const other = LANES.find(z => z !== chosenLane) || chosenLane;
+        return [chosenLane, other];
+      }
+      return [];
+    }
     return [];
   }
   if (isOfficeZone(zone)) {
@@ -4867,165 +6155,276 @@ function attackSourceLanes(state, attacker, chosenLane) {
   return [];
 }
 
+function canBlockInst(state, inst) {
+  if (!inst) return false;
+  if (inst.zone === 'augment' || inst.zone === 'persistent' || inst.zone === 'stack') return false;
+  if (inst.flags && inst.flags.frostedLocked) return false;
+  const card = getCard(inst.cardId);
+  const text = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, inst) : ((card && card.effect) || '');
+  if (/only block while it being WORN/i.test(text)) {
+    const wornByHost = inst.zone === 'wearable' && !!inst.hostUid;
+    if (!wornByHost) return false;
+  }
+  // Cards that explicitly cannot block/won't block. "can't be blocked" is a
+  // different phrase and does not prevent this card from blocking.
+  if (/\b(?:won't|will not|can't|cannot|can not) block\b/i.test(text) && !/\bcan block any\b/i.test(text)) return false;
+  if (/\bcan't (?:attack or )?block normally\b/i.test(text)) return false;
+  if (/\bcan't (?:attack, )?block, or use effects\b/i.test(text)) return false;
+  if (/\bcannot attack or block\b/i.test(text)) return false;
+  return true;
+}
+
+function dualBlocksUsed(state, inst) {
+  if (!inst || !inst.flags) return 0;
+  return inst.flags.dualBlocksTurn === state.turnSerial ? (inst.flags.dualBlocks || 0) : 0;
+}
+
+function dualCanBlock(state, inst) {
+  return withVirusDualActive(state, inst) && dualBlocksUsed(state, inst) < 2 && canBlockInst(state, inst);
+}
+
+function canBlockNow(state, inst) {
+  if (!inst || !canBlockInst(state, inst)) return false;
+  if (!inst.tapped) return true;
+  return dualCanBlock(state, inst);
+}
+
 function laneBlockerFor(state, slot) {
   if (!slot) return null;
   const outer = outerWearable(slot);
   if (outer) {
     // The outer Wearable absorbs hits first; the host and Wearable act
     // independently, so either may block while ready.
-    if (!outer.tapped) return outer;
-    if (!slot.tapped) return slot;
+    if (canBlockNow(state, outer)) return outer;
+    if (canBlockNow(state, slot)) return slot;
     return null;
   }
-  return slot.tapped ? null : slot;
+  return canBlockNow(state, slot) ? slot : null;
 }
 
 function findBlocker(state, attacker, lane, opts = {}) {
   const oppP = oppOf(attacker.owner);
   const opp = state.players[oppP];
   const kwA = getKeywords(state, attacker);
-  const sourceLanes = attackSourceLanes(state, attacker, lane);
+  const cardA = getCard(attacker.cardId);
+  const isGiant = kwA.giant || !!(cardA && analyzeCard(cardA).keywords.giant);
+  const sourceLanes = opts.sourceLanes || attackSourceLanes(state, attacker, lane, opts);
+  const target = opts.targetInst || (opts.targetUid ? findInstByUid(state, opts.targetUid) : null);
+  const targetZone = target ? (effectiveZoneOf(state, target) || target.zone) : null;
+  const targetFrontTapped = !!(target && LANES.includes(targetZone) && target.tapped);
+  const attackerText = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, attacker) : ((cardA && cardA.effect) || '');
+  if (/\bother cards cannot block (?:this attack|the attack)\b/i.test(attackerText) && target) return null;
+  // If the attacker cannot be blocked by anything (Secret Code / BIG TOP), no
+  // blocker can step in. Merely being Unstoppable still allows a Defender.
+  // Conditional clauses ("When this card attacks a deactivated card ... the
+  // attack can't be blocked", "Attacking this way can't be blocked") do not
+  // make every attack unblockable.
+  const unconditionalUnblockable = (() => {
+    for (const seg of String(attackerText).split(/[.\n]/)) {
+      if (!/\bcan'?t be blocked(?!\s+(?:by (?!anything)|unless|except|if|or))/i.test(seg)) continue;
+      if (/\b(?:when|whenever|if|while|unless|attacking this way|this way)\b/i.test(seg)) continue;
+      return true;
+    }
+    return false;
+  })();
+  const unblockableByAnything = !!((attacker.flags && attacker.flags.unblockable) || unconditionalUnblockable);
 
-  // 1) Straight-line opposing front-row slots (mirrored across the table).
-  for (const src of sourceLanes) {
-    const targetZone = OPPOSING_LANE[src] || src;
-    const slot = opp.slots[targetZone];
-    const blocker = laneBlockerFor(state, slot);
-    if (blocker) {
-      const kwL = getKeywords(state, blocker);
-      if (!kwA.unstoppable || kwL.defender) {
-        return { inst: blocker, type: 'lane', lane: targetZone, host: slot.uid };
+  const candidates = [];
+  const seen = new Set();
+  const excluded = opts.excludeUids || null;
+  const addCand = (inst, meta) => {
+    if (!inst || seen.has(inst.uid) || (excluded && excluded.has(inst.uid))) return;
+    if (target && (inst.uid === target.uid || inst.hostUid === target.uid)) return;
+    seen.add(inst.uid);
+    candidates.push(Object.assign({ inst }, meta));
+  };
+
+  // 1) Defender keyword: can block any attack from anywhere and overrides
+  // Unstoppable, lane limits and target restrictions.
+  const defs = unblockableByAnything ? [] : allInPlay(state, oppP).filter(x =>
+    !isAttachedZone(x.zone) &&
+    (LANES.includes(x.zone) || isOfficeZone(x.zone)) &&
+    getKeywords(state, x).defender
+  );
+  defs.sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+  for (const d of defs) {
+    if (target && d.uid === target.uid) continue;
+    const bInst = laneBlockerFor(state, d);
+    if (bInst) addCand(bInst, { type: 'defender', host: d.uid });
+  }
+
+  const occupantsOf = (slot) => slot ? [slot].concat(Array.isArray(slot.sharedGuests) ? slot.sharedGuests : []) : [];
+
+  if (!kwA.unstoppable && !unblockableByAnything && !(attacker.flags && attacker.flags.unblockable)) {
+    // 2) Opposing front-row lanes (mirrored across the board).
+    for (const src of sourceLanes) {
+      const tz = OPPOSING_LANE[src] || src;
+      for (const occ of occupantsOf(opp.slots[tz])) {
+        if (target && occ.uid === target.uid) continue;
+        const blocker = laneBlockerFor(state, occ);
+        if (blocker) addCand(blocker, { type: 'lane', lane: tz, host: occ.uid });
+      }
+    }
+
+    // 3) Office slots. Both Offices are always reachable as targets and may
+    // block Direct or Office attacks. They cannot step in to protect a
+    // deactivated front-row card.
+    if (!targetFrontTapped || isGiant) {
+      const officeZones = OFFICE_ZONES.slice().sort((a, b) => {
+        if (opts.officeZone === a) return -1;
+        if (opts.officeZone === b) return 1;
+        return 0;
+      });
+      for (const z of officeZones) {
+        for (const occ of occupantsOf(opp.slots[z])) {
+          if (target && occ.uid === target.uid) continue;
+          const blocker = laneBlockerFor(state, occ);
+          if (blocker) addCand(blocker, { type: 'office', officeZone: z, host: occ.uid });
+        }
       }
     }
   }
 
-  // 2) Defender keyword: global priority blocker anywhere on the board (overrides Unstoppable).
-  const defs = allInPlay(state, oppP).filter(x =>
-    x.zone !== 'wearable' && !x.tapped &&
-    getKeywords(state, x).defender && (LANES.includes(x.zone) || isOfficeZone(x.zone))
-  );
-  if (defs.length) {
-    defs.sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
-    for (const d of defs) {
-      const bInst = laneBlockerFor(state, d);
-      if (bInst) return { inst: bInst, type: 'defender', host: d.uid };
-    }
-  }
+  if (!candidates.length) return null;
 
-  // 3) Office slots: both offices are always reachable once past the front row.
-  if (!kwA.unstoppable) {
-    let officeZones = OFFICE_ZONES.filter(z => opp.slots[z]);
-    if (opts.officeZone && officeZones.includes(opts.officeZone)) {
-      officeZones = [opts.officeZone].concat(officeZones.filter(z => z !== opts.officeZone));
-    }
-    const candidates = [];
-    for (const z of officeZones) {
-      const slot = opp.slots[z];
-      const blocker = laneBlockerFor(state, slot);
-      if (blocker) candidates.push({ inst: blocker, type: 'office', officeZone: z, host: slot.uid });
-    }
-    if (candidates.length) {
-      candidates.sort((a, b) => effectiveJp(state, b.inst) - effectiveJp(state, a.inst));
-      return candidates[0];
-    }
-  }
-  return null;
+  // Deterministic defender-optimal blocker: prefer a blocker that wins the
+  // fight, then a tie, then the highest JP; ties in quality prefer lanes over
+  // Offices over Defender (unless only Defender was eligible).
+  const scoreCand = (cand) => {
+    const { jpA, jpD } = combatJpPair(state, attacker, cand.inst);
+    const outcome = jpD > jpA ? 3 : jpD === jpA ? 2 : 1;
+    const typeRank = cand.type === 'lane' ? 3 : cand.type === 'office' ? 2 : 1;
+    return { outcome, jpD, typeRank };
+  };
+  candidates.sort((a, b) => {
+    const sa = scoreCand(a), sb = scoreCand(b);
+    if (sa.outcome !== sb.outcome) return sb.outcome - sa.outcome;
+    if (sa.jpD !== sb.jpD) return sb.jpD - sa.jpD;
+    if (sa.typeRank !== sb.typeRank) return sb.typeRank - sa.typeRank;
+    return String(a.inst.uid).localeCompare(String(b.inst.uid));
+  });
+  return candidates[0];
 }
 
 function targetInAttackPath(state, attacker, sourceLanes, target) {
   if (!target) return { ok: false, reason: 'Target not found.' };
   const oppP = oppOf(attacker.owner);
   if (target.owner !== oppP) return { ok: false, reason: 'Target is not an opponent card.' };
-  if (target.zone !== 'wearable' && target.zone !== 'offMap' && target.zone !== 'persistent') {
-    // ignore cards hosted under wearables
+  if (isAttachedZone(target.zone) || target.zone === 'offMap' || target.zone === 'persistent' || target.zone === 'stack') {
+    return { ok: false, reason: 'Target is not on the map.' };
   }
-  const opp = state.players[oppP];
   const targetZone = effectiveZoneOf(state, target) || target.zone;
-  if (LANES.includes(targetZone)) {
-    if (!sourceLanes.some(s => (OPPOSING_LANE[s] || s) === targetZone)) {
-      return { ok: false, reason: 'Target is not in the attack path.' };
+  if (!LANES.includes(targetZone) && !isOfficeZone(targetZone)) {
+    return { ok: false, reason: 'Target is not in the attack path.' };
+  }
+  const card = getCard(attacker.cardId);
+  const text = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, attacker) : ((card && card.effect) || '');
+  if (/\bcan only attack directly\b/i.test(text)) {
+    return { ok: false, reason: 'This card can only attack directly.' };
+  }
+  if (!target.tapped) {
+    if (!attackerAllowsActiveTarget(state, attacker, target)) {
+      return { ok: false, reason: 'Targeted attacks can only target a deactivated enemy card.' };
     }
-    return { ok: true };
+  } else if (/cannot Target Attack Deactivated cards/i.test(text)) {
+    return { ok: false, reason: 'This card can only Target Attack active cards.' };
   }
   if (isOfficeZone(targetZone)) {
-    // Front-row cards in the opposing lanes protect the office behind them.
-    for (const s of sourceLanes) {
-      const z = OPPOSING_LANE[s] || s;
-      const slot = opp.slots[z];
-      if (laneBlockerFor(state, slot)) return { ok: false, reason: 'Front-row card protects the Office.' };
-    }
+    // Both Offices are always reachable; front-row cards block them, not protect them.
     return { ok: true };
   }
-  return { ok: false, reason: 'Target is not in the attack path.' };
+  if (attackerIgnoresTargetPathing(state, attacker, target)) return { ok: true };
+  if (!sourceLanes.some(s => (OPPOSING_LANE[s] || s) === targetZone)) {
+    return { ok: false, reason: 'Target is not in the attack path.' };
+  }
+  return { ok: true };
 }
 
-function previewAttack(state, attacker, lane, opts = {}) {
-  const sourceLanes = attackSourceLanes(state, attacker, lane);
-  const jpA = effectiveJp(state, attacker);
-  const card = getCard(attacker.cardId) || {};
-  const text = card.effect || '';
-  if (opts.targetUid) {
-    const t = findInstByUid(state, opts.targetUid);
+function giantPickoffTargets(state, attacker, sourceLanes, opts = {}) {
+  const oppP = oppOf(attacker.owner);
+  const opp = state.players[oppP];
+  const picks = [];
+  const used = new Set();
+  const addExplicit = (uid) => {
+    if (!uid) return;
+    const t = findInstByUid(state, uid);
+    if (!t || !t.tapped || used.has(t.uid)) return;
     const chk = targetInAttackPath(state, attacker, sourceLanes, t);
-    if (chk.ok && t) {
-      const kwAtk = getKeywords(state, attacker);
-      if (t.tapped) {
-        if (kwAtk.giant || (card && analyzeCard(card).keywords.giant)) {
-          const b = findBlocker(state, attacker, lane, opts);
-          if (b) {
-            const jpD = effectiveJp(state, b.inst);
-            return { blocker: b, jpA, jpD, outcome: jpA > jpD ? 'win' : jpA < jpD ? 'lose' : 'tie' };
-          }
-          return { blocker: null, jpA, jpD: 0, outcome: 'direct', pickoff: t.uid };
-        }
-        // An active Office card protects the other Office slot (unless Unstoppable).
-        const tZone = effectiveZoneOf(state, t) || t.zone;
-        if (isOfficeZone(tZone) && !kwAtk.unstoppable) {
-          const opp = state.players[oppOf(attacker.owner)];
-          const other = OFFICE_ZONES.find(z => z !== tZone);
-          const otherSlot = other ? opp.slots[other] : null;
-          const bob = laneBlockerFor(state, otherSlot);
-          if (bob) {
-            const jpD = effectiveJp(state, bob);
-            return { blocker: { inst: bob, type: 'office', officeZone: other, host: otherSlot.uid }, jpA, jpD,
-              outcome: jpA > jpD ? 'win' : jpA < jpD ? 'lose' : 'tie' };
-          }
-        }
-        return { blocker: { inst: t, type: 'pickoff' }, jpA, jpD: effectiveJp(state, t), outcome: 'pickoff' };
+    if (!chk.ok) return;
+    picks.push(t); used.add(t.uid);
+  };
+  if (Array.isArray(opts.targetUids)) opts.targetUids.forEach(addExplicit);
+  if (opts.targetUid) addExplicit(opts.targetUid);
+  const occsOf = (slot) => slot ? [slot].concat(Array.isArray(slot.sharedGuests) ? slot.sharedGuests : []) : [];
+  for (const src of sourceLanes) {
+    const front = opp.slots[OPPOSING_LANE[src] || src];
+    for (const occ of occsOf(front)) {
+      if (occ.tapped && !used.has(occ.uid) && targetInAttackPath(state, attacker, sourceLanes, occ).ok) {
+        picks.push(occ); used.add(occ.uid);
       }
-      const bInst = outerWearable(t) || t;
-      const jpD = effectiveJp(state, bInst);
-      const outcome = jpA > jpD ? 'win' : jpA < jpD ? 'lose' : 'tie';
-      return { blocker: { inst: bInst, type: 'target' }, jpA, jpD, outcome };
     }
   }
-  if (/can only attack directly/i.test(text)) return { blocker: null, jpA, jpD: 0, outcome: 'direct' };
-  const blocker = findBlocker(state, attacker, lane, opts);
-  if (!blocker) {
-    const giant = getKeywords(state, attacker).giant || !!(card && analyzeCard(card).keywords.giant);
-    const pick = giant ? findGiantPickoff(state, attacker, sourceLanes) : null;
-    return { blocker: null, jpA, jpD: 0, outcome: 'direct', pickoff: pick ? pick.uid : undefined };
+  const offices = OFFICE_ZONES.flatMap(z => occsOf(opp.slots[z])).filter(t =>
+    t && t.tapped && !used.has(t.uid) && targetInAttackPath(state, attacker, sourceLanes, t).ok
+  ).sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+  // Giant may also strike deactivated Offices along its paths (one per path).
+  for (const t of offices) {
+    if (picks.length >= Math.max(2, sourceLanes.length + 2)) break;
+    picks.push(t); used.add(t.uid);
   }
-  const jpD = effectiveJp(state, blocker.inst);
-  let outcome = 'tie';
-  if (jpA > jpD) outcome = 'win';
-  else if (jpA < jpD) outcome = 'lose';
-  return { blocker, jpA, jpD, outcome };
+  return picks;
 }
 
 function findGiantPickoff(state, attacker, sourceLanes) {
-  const oppP = oppOf(attacker.owner);
-  const opp = state.players[oppP];
-  const candidates = [];
-  for (const z of LANES.concat(OFFICE_ZONES)) {
-    const inst = opp.slots[z];
-    if (inst && inst.tapped) {
-      const chk = targetInAttackPath(state, attacker, sourceLanes, inst);
-      if (chk.ok) candidates.push(inst);
-    }
+  const picks = giantPickoffTargets(state, attacker, sourceLanes, {});
+  return picks[0] || null;
+}
+
+function previewAttack(state, attacker, lane, opts = {}) {
+  const sourceLanes = attackSourceLanes(state, attacker, lane, opts);
+  const jpA = effectiveJp(state, attacker);
+  const card = getCard(attacker.cardId) || {};
+  const isGiant = getKeywords(state, attacker).giant || !!(card && analyzeCard(card).keywords.giant);
+  let target = null;
+  if (opts.targetUid) {
+    target = findInstByUid(state, opts.targetUid);
+    const chk = targetInAttackPath(state, attacker, sourceLanes, target);
+    if (!chk.ok) target = null;
   }
-  candidates.sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
-  return candidates[0] || null;
+  const fightResult = (blocker) => {
+    const { jpA: ja, jpD: jd } = combatJpPair(state, attacker, blocker.inst);
+    const outcome = ja > jd ? 'win' : ja < jd ? 'lose' : 'tie';
+    return { blocker, jpA: ja, jpD: jd, outcome };
+  };
+  if (target) {
+    if (isGiant) {
+      const b = findBlocker(state, attacker, lane, Object.assign({}, opts, { sourceLanes, targetInst: target }));
+      if (b) return fightResult(b);
+      const picks = giantPickoffTargets(state, attacker, sourceLanes, opts);
+      const first = picks[0] ? fightResult({ inst: outerWearable(picks[0]) || picks[0], type: 'pickoff', host: picks[0].uid }) : null;
+      return { blocker: null, jpA, jpD: 0, outcome: 'direct', pickoff: picks[0] ? picks[0].uid : undefined, pickoffs: picks.map(p => p.uid), pickFight: first };
+    }
+    const b = findBlocker(state, attacker, lane, Object.assign({}, opts, { sourceLanes, targetInst: target }));
+    if (b) return fightResult(b);
+    const dInst = outerWearable(target) || target;
+    const fr = fightResult({ inst: dInst, type: target.tapped ? 'pickoff' : 'target', host: target.uid });
+    if (target.tapped) {
+      if (fr.outcome === 'win') return { blocker: { inst: dInst, type: 'pickoff', host: target.uid }, jpA: fr.jpA, jpD: fr.jpD, outcome: 'pickoff', targetUid: target.uid, fight: fr };
+      return Object.assign({ targetUid: target.uid, fight: fr }, fr, { blocker: { inst: dInst, type: 'pickoff', host: target.uid } });
+    }
+    return Object.assign({ targetUid: target.uid }, fr);
+  }
+  const b = findBlocker(state, attacker, lane, Object.assign({}, opts, { sourceLanes, targetInst: null }));
+  if (b) return fightResult(b);
+  if (isGiant) {
+    const picks = giantPickoffTargets(state, attacker, sourceLanes, opts);
+    return { blocker: null, jpA, jpD: 0, outcome: 'direct', pickoff: picks[0] ? picks[0].uid : undefined, pickoffs: picks.map(p => p.uid) };
+  }
+  const pvText = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, attacker) : (card.effect || '');
+  if (/\bcan't attack directly\b/i.test(pvText) && !/\bcan only attack directly\b/i.test(pvText)) {
+    return { blocker: null, jpA, jpD: 0, outcome: 'blocked-direct' };
+  }
+  return { blocker: null, jpA, jpD: 0, outcome: 'direct' };
 }
 
 function resolveAttack(state, attackerUid, lane, opts = {}) {
@@ -5036,13 +6435,25 @@ function resolveAttackInner(state, attackerUid, lane, opts = {}) {
   if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
   const attacker = findInstByUid(state, attackerUid);
   if (!attacker) return { ok: false, error: 'Attacker not found.' };
+  const p = attacker.owner;
+  if (p !== state.active) return { ok: false, error: 'Not your turn.' };
+  if (activeRelativePower(state, p) < 0) {
+    maybePassTurn(state, p);
+    return { ok: false, error: 'Power is on your opponent\'s side — turn passes.' };
+  }
+  // Wearable Costumes and their hosts act independently; Augment equipment does not attack.
+  if (attacker.zone === 'augment') return { ok: false, error: 'An Augment attachment cannot attack on its own.' };
   const forced = (state._forcedDepth || 0) > 0 || !!opts.forced;
+  if (withVirusDualActive(state, attacker) && attacker.flags &&
+      attacker.flags.dualAttacksTurn === state.turnSerial && (attacker.flags.dualAttacks || 0) >= 2) {
+    return { ok: false, error: 'This card has already attacked twice this turn.' };
+  }
   if (!canAttack(state, attacker, { ignoreRetired: forced })) return { ok: false, error: 'This card cannot attack right now.' };
   // The lane argument always names the attacker's own source lane. Front-row
   // cards must use their own lane; Office attackers choose one; Giants use
   // every lane in their two-slot span.
   const card0 = getCard(attacker.cardId);
-  const isGiant = !!(card0 && analyzeCard(card0).keywords.giant);
+  const isGiant = getKeywords(state, attacker).giant || !!(card0 && analyzeCard(card0).keywords.giant);
   const attackerZone = effectiveZoneOf(state, attacker) || attacker.zone;
   let sourceLane = lane;
   if (isOfficeZone(attackerZone)) {
@@ -5067,123 +6478,211 @@ function resolveAttackInner(state, attackerUid, lane, opts = {}) {
   }
   const sourceLanes = attackSourceLanes(state, attacker, sourceLane);
   if (!sourceLanes.length) return { ok: false, error: 'Choose an attack lane (Left Hall, Vent, or Right Hall).' };
-  const p = attacker.owner;
+
   const oppP = oppOf(p);
-  const aCard = getCard(attacker.cardId);
+  const aCard = card0;
   const pathLabel = sourceLanes.map(s => ZONE_LABEL[OPPOSING_LANE[s] || s]).join(' + ');
-  // Validate an explicit target before declaring the attack or firing triggers.
+  // Validate an explicit target before paying any costs, declaring, or firing triggers.
   let targetInst = null;
   if (opts.targetUid) {
     targetInst = findInstByUid(state, opts.targetUid);
     const chk = targetInAttackPath(state, attacker, sourceLanes, targetInst);
     if (!chk.ok) return { ok: false, error: chk.reason };
   }
+
+  // WITH VIRUS (DJ Music Man): may attack as if two separate cards, paying 10%.
+  const dualAttack = withVirusDualActive(state, attacker);
+  if (dualAttack) {
+    attacker.flags = attacker.flags || {};
+    if (attacker.flags.dualAttacksTurn !== state.turnSerial) {
+      attacker.flags.dualAttacksTurn = state.turnSerial;
+      attacker.flags.dualAttacks = 0;
+    }
+    if (attacker.flags.dualAttacks >= 2) return { ok: false, error: 'This card has already attacked twice this turn.' };
+    spendPower(state, p, 10, `${cardName(attacker.cardId)} (With Virus) pays 10% to attack`);
+  }
+
   addLog(state, `${pName(state, p)}'s ${aCard.name} (JP ${effectiveJp(state, attacker)}) attacks ${pathLabel}!`, 'attack');
+  addRoyalLanternLight(state, attacker, 'attack');
 
   fireTriggers(state, p, 'whenAttacking', attacker);
   fireTriggers(state, p, 'beforeAttacking', attacker);
   if (state.winner !== null) return { ok: true };
 
-  const giantAtt = isGiant;
+  // Determine whether a blocker steps in. Giant attacks are stopped entirely by
+  // any single eligible blocker in either path.
   let blockerInfo = null;
-  let pickoff = null;
-  let giantPickoff = null;
   if (targetInst) {
-    const t = targetInst;
-    if (giantAtt) {
-      if (t.tapped) giantPickoff = t;
-      else blockerInfo = { inst: outerWearable(t) || t, type: 'target', host: t.uid };
-    } else if (t.tapped) {
-      // An active Office card protects the other Office slot.
-      const tZone = effectiveZoneOf(state, t) || t.zone;
-      if (isOfficeZone(tZone) && !getKeywords(state, attacker).unstoppable) {
-        const other = OFFICE_ZONES.find(z => z !== tZone);
-        const otherSlot = other ? state.players[oppP].slots[other] : null;
-        const bob = laneBlockerFor(state, otherSlot);
-        if (bob) blockerInfo = { inst: bob, type: 'office', officeZone: other, host: otherSlot.uid };
-      }
-      if (!blockerInfo) pickoff = t;
-    } else {
-      blockerInfo = { inst: outerWearable(t) || t, type: 'target', host: t.uid };
-    }
-  }
-  if (!pickoff && !blockerInfo) {
-    const cardText = aCard.effect || '';
-    let found = null;
-    if (/can only attack directly/i.test(cardText)) found = null;
-    else found = findBlocker(state, attacker, sourceLane, opts);
-    if (giantAtt && found) {
-      // Any single blocker in either path stops the whole Giant attack.
-      blockerInfo = found;
-    } else if (giantAtt && opts.targetUid && giantPickoff) {
-      // A targeted deactivated card is still stopped by any active blocker.
-      blockerInfo = found;
-    } else if (found) {
-      blockerInfo = found;
-    } else if (giantAtt) {
-      const autoPick = giantPickoff || findGiantPickoff(state, attacker, sourceLanes);
-      if (autoPick) giantPickoff = autoPick;
-    }
-  }
-  if (giantAtt && blockerInfo) giantPickoff = null;
-  let result = { ok: true, outcome: 'direct' };
-
-  if (pickoff) {
-    addLog(state, `${aCard.name} strikes deactivated ${cardName(pickoff.cardId)} directly!`, 'fight');
-    destroyCard(state, pickoff, { byFight: true, killer: attacker });
-    result = { ok: true, outcome: 'pickoff', target: pickoff.cardId };
-  } else if (blockerInfo) {
-    const blocker = blockerInfo.inst;
-    const bCard = getCard(blocker.cardId);
-    const typeText = blockerInfo.type === 'office' ? 'steps in from the Office to block'
-      : blockerInfo.type === 'defender' ? 'blocks from anywhere (Defender)'
-      : blockerInfo.type === 'target' ? 'is targeted in the attack path'
-      : 'blocks in the lane';
-    addLog(state, `${pName(state, oppP)}'s ${bCard.name} ${typeText}.`, 'fight');
-    fireTriggers(state, oppP, 'whenBlocking', blocker);
-    fireTriggers(state, p, 'whenFighting', attacker);
-    fireTriggers(state, oppP, 'whenFighting', blocker);
-    if (state.winner !== null) return { ok: true };
-    const jpA = effectiveJp(state, attacker);
-    const jpD = effectiveJp(state, blocker);
-    addLog(state, `JP comparison: ${aCard.name} ${jpA} vs ${bCard.name} ${jpD}`, 'fight');
-    if (jpA > jpD) {
-      addLog(state, `${aCard.name} wins the clash! ${bCard.name} is destroyed.`, 'fight');
-      destroyCard(state, blocker, { byFight: true, killer: attacker });
-      result = { ok: true, outcome: 'win', jpA, jpD };
-    } else if (jpA < jpD) {
-      addLog(state, `${bCard.name} wins the clash! ${aCard.name} is destroyed.`, 'fight');
-      destroyCard(state, attacker, { byFight: true, killer: blocker });
-      result = { ok: true, outcome: 'lose', jpA, jpD };
-    } else {
-      addLog(state, `JP tie (${jpA} vs ${jpD}) — both cards are destroyed!`, 'fight');
-      destroyCard(state, blocker, { byFight: true });
-      destroyCard(state, attacker, { byFight: true });
-      result = { ok: true, outcome: 'tie', jpA, jpD };
-    }
+    blockerInfo = findBlocker(state, attacker, sourceLane, Object.assign({}, opts, { sourceLanes, targetInst }));
   } else {
+    blockerInfo = findBlocker(state, attacker, sourceLane, Object.assign({}, opts, { sourceLanes, targetInst: null }));
+  }
+
+  // WITH VIRUS blocker also pays 10% and may block twice as two separate cards.
+  const excludedBlockers = new Set();
+  for (let guard = 0; blockerInfo && guard < 5; guard++) {
+    if (!withVirusDualActive(state, blockerInfo.inst)) break;
+    const bInst = blockerInfo.inst;
+    bInst.flags = bInst.flags || {};
+    if (bInst.flags.dualBlocksTurn !== state.turnSerial) {
+      bInst.flags.dualBlocksTurn = state.turnSerial;
+      bInst.flags.dualBlocks = 0;
+    }
+    if (bInst.flags.dualBlocks >= 2) {
+      excludedBlockers.add(bInst.uid);
+      blockerInfo = findBlocker(state, attacker, sourceLane, Object.assign({}, opts, {
+        sourceLanes, targetInst: targetInst || null, excludeUids: excludedBlockers,
+      }));
+      continue;
+    }
+    spendPower(state, bInst.owner, 10, `${cardName(bInst.cardId)} (With Virus) pays 10% to block`);
+    bInst.flags.dualBlocks++;
+    break;
+  }
+
+  const result = { ok: true, outcome: 'direct' };
+  let attackerSurvives = true;
+  let blockerSurvives = false;
+  let blockerWasTapped = false;
+
+  const destroyInst = (inst, killer) => {
+    if (!inst) return;
+    if (!findInstByUid(state, inst.uid)) return;
+    destroyCard(state, inst, { byFight: true, killer: killer || null });
+  };
+
+  const fight = (defenderInst, meta) => {
+    const defCard = getCard(defenderInst.cardId);
+    if (!defCard) return { outcome: 'none' };
+    const typeText = meta.type === 'office' ? 'steps in from the Office to block'
+      : meta.type === 'defender' ? 'blocks from anywhere (Defender)'
+      : meta.type === 'pickoff' ? 'is struck while deactivated'
+      : meta.type === 'target' ? 'is targeted in the attack path'
+      : 'blocks in the lane';
+    addLog(state, `${pName(state, oppP)}'s ${defCard.name} ${typeText}.`, 'fight');
+    if (meta.type !== 'pickoff' && meta.type !== 'target') {
+      const blockHost = meta.host ? findInstByUid(state, meta.host) : defenderInst;
+      if (blockHost) addRoyalLanternLight(state, blockHost, 'block');
+      fireTriggers(state, defenderInst.owner, 'whenBlocking', defenderInst);
+    }
+    fireTriggers(state, p, 'whenFighting', attacker);
+    fireTriggers(state, defenderInst.owner, 'whenFighting', defenderInst);
+    if (state.winner !== null) return { outcome: 'win' };
+    processAugmentFight(state, attacker, defenderInst);
+    processAugmentFight(state, defenderInst, attacker);
+    if (state.winner !== null) return { outcome: 'win' };
+    const { jpA, jpD } = combatJpPair(state, attacker, defenderInst);
+    addLog(state, `JP comparison: ${aCard.name} ${jpA} vs ${defCard.name} ${jpD}`, 'fight');
+    if (jpA > jpD) {
+      addLog(state, `${aCard.name} wins the clash! ${defCard.name} is destroyed.`, 'fight');
+      destroyInst(defenderInst, attacker);
+      attackerSurvives = !!findInstByUid(state, attacker.uid);
+      blockerSurvives = false;
+      const res = { outcome: meta.type === 'pickoff' ? 'pickoff' : 'win', jpA, jpD, target: defenderInst.cardId };
+      if (meta.type === 'pickoff') addLog(state, `${aCard.name} strikes deactivated ${defCard.name} down!`, 'fight');
+      return res;
+    }
+    if (jpA < jpD) {
+      addLog(state, `${defCard.name} wins the clash! ${aCard.name} is destroyed.`, 'fight');
+      destroyInst(attacker, defenderInst);
+      attackerSurvives = false;
+      blockerSurvives = !!findInstByUid(state, defenderInst.uid);
+      blockerWasTapped = !!defenderInst.tapped;
+      return { outcome: 'lose', jpA, jpD, target: defenderInst.cardId };
+    }
+    addLog(state, `JP tie (${jpA} vs ${jpD}) — both cards are destroyed!`, 'fight');
+    destroyInst(defenderInst, attacker);
+    destroyInst(attacker, defenderInst);
+    attackerSurvives = false;
+    blockerSurvives = false;
+    return { outcome: 'tie', jpA, jpD, target: defenderInst.cardId };
+  };
+
+  if (blockerInfo) {
+    blockerWasTapped = !!blockerInfo.inst.tapped;
+    const r = fight(blockerInfo.inst, blockerInfo);
+    Object.assign(result, r);
+    result.outcome = r.outcome;
+  } else if (targetInst && !isGiant) {
+    // Unblocked targeted attack: if the target wears an outer Costume, the
+    // outer Costume absorbs the fight instead of the host.
+    const defenderInst = outerWearable(targetInst) || targetInst;
+    const meta = { type: targetInst.tapped ? 'pickoff' : 'target', host: targetInst.uid };
+    blockerWasTapped = !!defenderInst.tapped;
+    const r = fight(defenderInst, meta);
+    Object.assign(result, r);
+    if (r.outcome === 'win' || r.outcome === 'pickoff') result.outcome = targetInst.tapped ? 'pickoff' : 'win';
+    if (targetInst.tapped) result.target = targetInst.cardId;
+    if (!targetInst.tapped && state.winner === null && findInstByUid(state, defenderInst.uid)) blockerSurvives = true;
+  } else if (isGiant) {
+    // Unblocked Giant: direct damage plus targeted hits on deactivated cards in
+    // either of its paths simultaneously.
     const jpA = effectiveJp(state, attacker);
-    if (/can't attack directly/i.test(aCard.effect || '') && !/can only attack directly/i.test(aCard.effect || '')) {
-      addLog(state, `${aCard.name} cannot attack directly — no damage dealt.`, 'info');
-      result = { ok: true, outcome: 'blocked-direct', jpA };
+    const aRuleText = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, attacker) : ((aCard && aCard.effect) || '');
+    if (/\bcan't attack directly\b/i.test(aRuleText) && !/\bcan only attack directly\b/i.test(aRuleText)) {
+      addLog(state, `${aCard.name} cannot attack directly — no health damage.`, 'info');
+      result.outcome = 'blocked-direct';
+      result.jpA = jpA;
     } else {
       addLog(state, `Unblocked attack! Direct hit on ${pName(state, oppP)} for ${jpA} damage.`, 'damage');
       if (jpA > 0) damagePlayer(state, oppP, jpA);
-      result = { ok: true, outcome: 'direct', jpA };
-      if (giantAtt && giantPickoff && state.winner === null) {
-        addLog(state, `${aCard.name} also strikes deactivated ${cardName(giantPickoff.cardId)} in its path!`, 'fight');
-        destroyCard(state, giantPickoff, { byFight: true, killer: attacker });
-        result.pickoff = giantPickoff.cardId;
+      result.outcome = 'direct';
+      result.jpA = jpA;
+    }
+    const picks = giantPickoffTargets(state, attacker, sourceLanes, opts);
+    result.pickoffs = picks.map(x => x.uid);
+    if (state.winner === null && picks.length) {
+      const hitResults = [];
+      for (const pk of picks) {
+        if (state.winner !== null || !findInstByUid(state, attacker.uid)) break;
+        const pTarget = findInstByUid(state, pk.uid);
+        if (!pTarget) continue;
+        const defInst = outerWearable(pTarget) || pTarget;
+        const r = fight(defInst, { type: 'pickoff', host: pTarget.uid });
+        hitResults.push(r);
+        if (r.outcome !== 'pickoff' && r.outcome !== 'win') { result.attackerLost = true; break; }
       }
+      if (picks[0]) result.pickoff = picks[0].cardId;
+      result.pickResults = hitResults;
+    }
+  } else {
+    const jpA = effectiveJp(state, attacker);
+    const aRuleText = typeof effectiveRuleText === 'function' ? effectiveRuleText(state, attacker) : ((aCard && aCard.effect) || '');
+    if (/\bcan't attack directly\b/i.test(aRuleText) && !/\bcan only attack directly\b/i.test(aRuleText)) {
+      addLog(state, `${aCard.name} cannot attack directly — no damage dealt.`, 'info');
+      result.outcome = 'blocked-direct';
+      result.jpA = jpA;
+    } else {
+      addLog(state, `Unblocked attack! Direct hit on ${pName(state, oppP)} for ${jpA} damage.`, 'damage');
+      if (jpA > 0) damagePlayer(state, oppP, jpA);
+      result.outcome = 'direct';
+      result.jpA = jpA;
     }
   }
 
-  if (state.winner === null && findInstByUid(state, attacker.uid)) {
-    attacker.tapped = true;
-    addLog(state, `${aCard.name} deactivates after attacking.`, 'tap');
-    fireTriggers(state, p, 'afterAttacking', attacker);
+  // Step 4: surviving Attacker and surviving Blocker both deactivate.
+  if (state.winner === null) {
+    const liveAttacker = findInstByUid(state, attacker.uid);
+    if (liveAttacker) {
+      liveAttacker.tapped = true;
+      if (typeof onCardDeactivated === 'function') onCardDeactivated(state, liveAttacker);
+      if (dualAttack) {
+        liveAttacker.flags = liveAttacker.flags || {};
+        liveAttacker.flags.dualAttacks = (liveAttacker.flags.dualAttacks || 0) + 1;
+      }
+      addLog(state, `${aCard.name} deactivates after attacking.`, 'tap');
+      fireTriggers(state, p, 'afterAttacking', liveAttacker);
+    }
+    if (blockerInfo) {
+      const liveBlocker = findInstByUid(state, blockerInfo.inst.uid);
+      if (liveBlocker) {
+        if (!liveBlocker.tapped) addLog(state, `${cardName(liveBlocker.cardId)} deactivates after blocking.`, 'tap');
+        liveBlocker.tapped = true;
+        if (typeof onCardDeactivated === 'function') onCardDeactivated(state, liveBlocker);
+      }
+    }
   }
-  if (state.winner === null) maybePassTurn(state, p, state.actionSpent);
+  if (state.winner === null) maybePassTurn(state, p);
   return result;
 }
 
@@ -5200,6 +6699,7 @@ function beginTurnInner(state) {
   state.phase = 'start';
   state.retrievedThisTurn = {};
   state.killedThisTurn = [];
+  state.salvageHistoryThisTurn = [];
   state.triggerCounts = {};
   state.triggerDepth = 0;
   state.actionSpent = false;
@@ -5216,17 +6716,26 @@ function beginTurnInner(state) {
   const own = allInPlay(state, p);
   let readied = 0;
   for (const inst of own) {
-    const skipReady = !!(inst.flags && inst.flags.skipReady);
-    if (inst.flags) inst.flags.skipReady = false;
+    const dream = attachedAugments(inst).some(a => /Dream Sphere/i.test(cardName(a.cardId)));
+    const skipReady = !!(inst.flags && inst.flags.skipReady) || dream;
+    if (inst.flags) {
+      inst.flags.skipReady = false;
+      // Frosted Over restrictions last only until the owner's next turn.
+      inst.flags.frostedLocked = false;
+    }
     if (!skipReady) {
-      if (inst.tapped) readied++;
+      const wasTapped = !!inst.tapped;
+      if (wasTapped) readied++;
       inst.tapped = false;
+      if (wasTapped && typeof onCardReactivated === 'function') onCardReactivated(state, inst);
     }
     inst.tempJp = 0;
     if (inst.flags) {
       inst.flags.grantedAggressive = false;
       inst.flags.grantedUnstoppable = false;
       inst.flags.grantedDefender = false;
+      inst.flags.canAttackActiveThisTurn = false;
+      inst.flags.mustAttackThisTurn = false;
     }
   }
   if (readied) addLog(state, `${pName(state, p)} readies ${readied} card(s).`, 'ready');
@@ -5236,6 +6745,7 @@ function beginTurnInner(state) {
   fireTriggers(state, 0, 'startTurnAny', null);
   fireTriggers(state, 1, 'startTurnAny', null);
   fireTriggers(state, oppOf(p), 'startOpponentTurn', null);
+  if (typeof processAugmentStartTurn === 'function') processAugmentStartTurn(state, p);
   if (state.winner !== null) return;
 
   state.phase = 'playing';
@@ -5250,19 +6760,43 @@ function endTurn(state, forced = false) {
 function endTurnInner(state, forced = false) {
   if (state.phase !== 'playing' || state.winner !== null) return;
   const p = state.active;
+  // Mandatory attack (The Monty Within tails): a chosen card that must attack
+  // resolves its best available attack automatically before the turn can end.
+  if (!forced && state.winner === null) {
+    for (const inst of allInPlay(state, p)) {
+      if (state.winner !== null) break;
+      if (!(inst.flags && inst.flags.mustAttackThisTurn)) continue;
+      if (!canAttack(state, inst)) continue;
+      let bestLane = LANES[0], bestVal = -Infinity;
+      for (const lane of LANES) {
+        const pv = previewAttack(state, inst, lane);
+        const val = pv.outcome === 'direct' ? 100 : pv.outcome === 'win' ? 60 : pv.outcome === 'tie' ? -10 : -50;
+        if (val > bestVal) { bestVal = val; bestLane = lane; }
+      }
+      addLog(state, `${cardName(inst.cardId)} must attack (The Monty Within) — resolving its attack automatically.`, 'attack');
+      resolveAttack(state, inst.uid, bestLane);
+    }
+    if (state.winner !== null) return;
+  }
   addLog(state, `${pName(state, p)} ends turn${forced ? ' (forced by Power gauge)' : ''}.`, 'turn');
   fireTriggers(state, p, 'endTurn', null);
   fireTriggers(state, 0, 'endTurnAny', null);
   fireTriggers(state, 1, 'endTurnAny', null);
-  // Clean up temporary turn modifiers
+  if (state.winner === null && typeof processAugmentEndTurn === 'function') processAugmentEndTurn(state, p);
+  // Clean up temporary turn modifiers and the salvage history (anti-recursion
+  // is per turn). Flipping the active player negates relative Power under the
+  // P1-fixed gauge convention (p0 power = -gauge, p1 power = +gauge).
   for (const inst of allInsts(state)) {
     inst.tempJp = 0;
     if (inst.flags) {
       inst.flags.grantedAggressive = false;
       inst.flags.grantedUnstoppable = false;
       inst.flags.grantedDefender = false;
+      inst.flags.canAttackActiveThisTurn = false;
+      inst.flags.mustAttackThisTurn = false;
     }
   }
+  state.salvageHistoryThisTurn = [];
   if (state.winner !== null) return;
   state.endTurnAfterResolve = false;
   state.active = oppOf(p);
@@ -5308,9 +6842,9 @@ function getValidTargets(state, p, sourceInst, ops) {
   const out = [];
   const seen = new Set();
   const add = (inst) => { if (inst && !seen.has(inst.uid)) { seen.add(inst.uid); out.push(inst); } };
-  const all = allInsts(state).filter(x => x.zone !== 'wearable');
-  const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
-  const opp = allInPlay(state, oppOf(p)).filter(x => x.zone !== 'wearable');
+  const all = allInsts(state).filter(x => !isAttachedZone(x.zone));
+  const own = allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
+  const opp = allInPlay(state, oppOf(p)).filter(x => !isAttachedZone(x.zone));
   for (const op of ops) {
     if (['debuffTarget', 'deactivateTarget', 'destroyTarget', 'bounceTarget', 'moveTarget'].includes(op.type)) {
       for (const x of all) if (x.uid !== (sourceInst && sourceInst.uid)) add(x);
@@ -5341,14 +6875,63 @@ function activateAbility(state, p, uid, clauseIdx, opts = {}) {
 function activateAbilityInner(state, p, uid, clauseIdx, opts = {}) {
   if (state.phase !== 'playing' || state.winner !== null) return { ok: false, error: 'Not in play phase.' };
   if (state.active !== p) return { ok: false, error: 'Not your turn.' };
+  if (activeRelativePower(state, p) < 0) {
+    maybePassTurn(state, p);
+    return { ok: false, error: 'Power is on your opponent\'s side — turn passes.' };
+  }
   const inst = findInstByUid(state, uid);
   if (!inst) return { ok: false, error: 'Card not in play.' };
-  if (inst.owner !== p) return { ok: false, error: 'You do not control that card.' };
   const card = getCard(inst.cardId);
-  const a = analyzeCard(card);
-  const cl = a.clauses[clauseIdx];
+  // Controlled Shock may be Scrapped by the augmented Funtime's owner even if
+  // the opponent played the Augment onto it.
+  const csHost = (inst.zone === 'augment' && /Controlled Shock/i.test((card && card.name) || ''))
+    ? (inst.hostUid ? findInstByUid(state, inst.hostUid) : null) : null;
+  if (inst.owner !== p && !(csHost && csHost.owner === p)) return { ok: false, error: 'You do not control that card.' };
+  if (inst.flags && inst.flags.frostedLocked) return { ok: false, error: 'This card cannot use effects right now.' };
+  if (inst.zone === 'augment') {
+    // V.A.N.N.I. Mask: owner may return it to hand at any time, restoring the
+    // host to the map as it leaves play.
+    if (/V\.?A\.?N\.?N\.?I\.? Mask/i.test(card.name || '')) {
+      const host = inst.hostUid ? findInstByUid(state, inst.hostUid) : null;
+      removeInstFromPlay(state, inst);
+      state.players[inst.owner].hand.push(inst.cardId);
+      if (host) restoreVananniHost(state, inst, host);
+      addLog(state, `V.A.N.N.I. Mask returns to ${pName(state, inst.owner)}'s hand.`, 'salvage');
+      return { ok: true, executed: true };
+    }
+    // Controlled Shock: its owner may SCRAP the attached card to reactivate the
+    // Funtime host (exactly 2 JP for the turn) starting next turn.
+    if (/Controlled Shock/i.test(card.name || '')) {
+      const host = inst.hostUid ? findInstByUid(state, inst.hostUid) : null;
+      if (!host) return { ok: false, error: 'The augmented card is no longer in play.' };
+      if (state.turnSerial < (inst.flags && inst.flags.controlledShockFromTurn || 0)) {
+        return { ok: false, error: 'Controlled Shock cannot be used until its owner\'s next turn.' };
+      }
+      if (!host.tapped) return { ok: false, error: 'That card is already active.' };
+      const hc = getCard(host.cardId) || {};
+      removeInstFromPlay(state, inst);
+      state.players[inst.owner].discard.push(inst.cardId);
+      host.tapped = false;
+      host.tempJp = 2 - effectiveJp(state, host);
+      if (typeof onCardReactivated === 'function') onCardReactivated(state, host);
+      addLog(state, `Controlled Shock is Scrapped to reactivate ${hc.name} with exactly 2 JP for the turn.`, 'ready');
+      return { ok: true, executed: true };
+    }
+    return { ok: false, error: 'Attached equipment cannot use effects on its own.' };
+  }
+  // V.A.N.N.I. Mask host: a card off the map cannot deactivate to use effects.
+  if (inst.zone === 'offMap' && attachedAugments(inst).some(a => /V\.?A\.?N\.?N\.?I\.? Mask/i.test(cardName(a.cardId)))) {
+    const probe = effectiveClauses(state, inst)[clauseIdx];
+    if (probe && (probe.scrap || probe.ops.some(o => ['deactivateSelf', 'destroySelf'].includes(o.type)) || /\bdeactivate this card\b/i.test(probe.text || ''))) {
+      return { ok: false, error: 'This card cannot deactivate to use effects while off the map.' };
+    }
+  }
+  const cl = effectiveClauses(state, inst)[clauseIdx];
   if (!cl || cl.trigger !== 'opt') return { ok: false, error: 'No such activated ability.' };
   if (abilityUsesLeft(state, inst, cl) <= 0) return { ok: false, error: 'Ability already used this turn.' };
+  if ((cl.ops || []).some(o => o.type === 'discardFromStack') && (!inst.stacks || !inst.stacks.length)) {
+    return { ok: false, error: 'There is no card in the STACK to remove.' };
+  }
   if (inst.tapped && (cl.scrap || /\bdeactivate this card\b/i.test(cl.text))) {
     return { ok: false, error: cl.scrap ? 'Card is deactivated and cannot be Scrapped.' : 'Card is deactivated.' };
   }
@@ -5378,10 +6961,11 @@ function activateAbilityInner(state, p, uid, clauseIdx, opts = {}) {
   executeOps(state, p, cl.ops, inst, { targetUid });
   if (cl.scrap) {
     inst.tapped = true;
+    if (typeof onCardDeactivated === 'function') onCardDeactivated(state, inst);
     addLog(state, `Scrap: ${card.name} deactivates and is destroyed as a cost.`, 'scrap');
     destroyCard(state, inst, { scrap: true });
   }
-  if (state.winner === null) maybePassTurn(state, p, state.actionSpent);
+  if (state.winner === null) maybePassTurn(state, p);
   return { ok: true, executed: true };
 }
 
@@ -5431,7 +7015,12 @@ function aiChooseZone(state, p, card, allowed) {
   const pl = state.players[p];
   const opp = state.players[oppOf(p)];
   if (allowed.includes('attach')) {
-    const hosts = allInPlay(state, p).filter(x => x.zone !== 'wearable' && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
+    if (analyzeCard(card).keywords.augment) {
+      const host = typeof chooseAugmentHost === 'function' ? chooseAugmentHost(state, p, card) : null;
+      if (!host) return null;
+      return { zone: 'attach', targetUid: host.uid };
+    }
+    const hosts = allInPlay(state, p).filter(x => !isAttachedZone(x.zone) && x.zone !== 'persistent' && (LANES.includes(x.zone) || isOfficeZone(x.zone) || x.zone === 'offMap'))
       .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
     if (!hosts.length) return null;
     return { zone: 'attach', targetUid: hosts[0].uid };
@@ -5471,12 +7060,17 @@ function aiAttackLanes(state, atk) {
   if (!atk) return [];
   const card = getCard(atk.cardId);
   const a = card ? analyzeCard(card) : null;
+  const zone = effectiveZoneOf(state, atk) || atk.zone;
   if ((a && a.keywords.giant) || getKeywords(state, atk).giant) {
-    if (Array.isArray(atk.span) && atk.span.length) return [atk.span[0]];
-    return LANES.includes(atk.zone) ? [atk.zone] : [];
+    if (isOfficeZone(zone)) return LANES.slice();
+    if (Array.isArray(atk.span) && atk.span.length) {
+      const lane = atk.span.find(z => LANES.includes(z));
+      return lane ? [lane] : LANES.slice();
+    }
+    return LANES.includes(zone) ? [zone] : [];
   }
-  if (isOfficeZone(atk.zone)) return LANES.slice();
-  return LANES.includes(atk.zone) ? [atk.zone] : [];
+  if (isOfficeZone(zone)) return LANES.slice();
+  return LANES.includes(zone) ? [zone] : [];
 }
 
 function aiCardScore(card) {
@@ -5493,6 +7087,8 @@ function aiCardScore(card) {
   if (kw.defender) score += 3;
   if (kw.retired) score -= 4;
   if (kw.wearable) score += 4;
+  if (kw.augment) score += 3;
+  if (kw.giant) score += 4;
   if (/draw \d|draw a|gain \d+%|deal \d+ damage|heal \d+|token|\+1 jp/i.test(text)) score += 4;
   if (a.cantAttack && !kw.retired) score -= 3;
   return score;
@@ -5512,6 +7108,10 @@ function aiStep(state) {
     return { done: true, action: 'end' };
   }
   const safeLimit = p === 0 ? -state.gauge * 10 : state.gauge * 10;
+  if (safeLimit < 0) {
+    endTurn(state, false);
+    return { done: true, action: 'end' };
+  }
 
   // 1) Play cards
   const safe = [], crossing = [];
@@ -5546,13 +7146,13 @@ function aiStep(state) {
 
   // 2) Activate optional abilities — every clause resolves automatically
   if (mem.abilities < 6) {
-    const own = allInPlay(state, p).filter(x => x.zone !== 'wearable');
+    const own = allInPlay(state, p).filter(x => !isAttachedZone(x.zone));
     for (const inst of own) {
       const card = getCard(inst.cardId);
       if (!card) continue;
-      const a = analyzeCard(card);
-      for (let ci = 0; ci < a.clauses.length; ci++) {
-        const cl = a.clauses[ci];
+      const cls = typeof effectiveClauses === 'function' ? effectiveClauses(state, inst) : analyzeCard(card).clauses;
+      for (let ci = 0; ci < cls.length; ci++) {
+        const cl = cls[ci];
         if (cl.trigger !== 'opt') continue;
         if (abilityUsesLeft(state, inst, cl) <= 0) continue;
         const ops = cl.ops || [];
@@ -5577,24 +7177,38 @@ function aiStep(state) {
 
   // 3) Attacks
   const attackers = allInPlay(state, p)
-    .filter(x => (LANES.includes(x.zone) || isOfficeZone(x.zone)) && canAttack(state, x))
+    .filter(x => (LANES.includes(effectiveZoneOf(state, x) || x.zone) || isOfficeZone(effectiveZoneOf(state, x) || x.zone)) && canAttack(state, x))
     .sort((a, b) => effectiveJp(state, b) - effectiveJp(state, a));
+  const oppDeactivated = allInPlay(state, oppOf(p)).filter(x => !isAttachedZone(x.zone) && x.tapped);
   for (const atk of attackers) {
     if (state.winner !== null) return { done: true, action: 'gameover' };
     if (!canAttack(state, atk)) continue;
-    let bestLane = null, bestVal = -999;
+    let bestLane = null, bestVal = -999, bestTarget = null;
     for (const lane of aiAttackLanes(state, atk)) {
-      let pv;
-      try { pv = previewAttack(state, atk, lane); } catch (e) { continue; }
-      let val = -100;
-      if (pv.outcome === 'direct') val = 100 + pv.jpA * 2;
-      else if (pv.outcome === 'win') val = 60 + pv.jpD * 8;
-      else if (pv.outcome === 'tie') val = pv.jpD === 0 ? 5 : -20;
-      else if (pv.outcome === 'pickoff') val = 45 + pv.jpD;
-      if (val > bestVal) { bestVal = val; bestLane = lane; }
+      const tryOption = (targetUid) => {
+        let pv;
+        try {
+          const opts = targetUid ? { targetUid } : {};
+          pv = previewAttack(state, atk, lane, opts);
+        } catch (e) { return; }
+        let val = -100;
+        if (pv.outcome === 'direct') {
+          val = 100 + pv.jpA * 2 + (pv.pickoffs && pv.pickoffs.length ? pv.pickoffs.length * 8 : 0);
+        } else if (pv.outcome === 'win') val = 60 + pv.jpD * 8;
+        else if (pv.outcome === 'tie') val = pv.jpD === 0 ? 5 : -20;
+        else if (pv.outcome === 'pickoff') val = 45 + pv.jpD * 5;
+        if (val > bestVal) { bestVal = val; bestLane = lane; bestTarget = targetUid; }
+      };
+      tryOption(null);
+      if (oppDeactivated.length) {
+        const srcLanes = attackSourceLanes(state, atk, lane);
+        for (const t of oppDeactivated) {
+          if (targetInAttackPath(state, atk, srcLanes, t).ok) tryOption(t.uid);
+        }
+      }
     }
     if (bestLane && bestVal > 0) {
-      const res = resolveAttack(state, atk.uid, bestLane);
+      const res = resolveAttack(state, atk.uid, bestLane, bestTarget ? { targetUid: bestTarget } : {});
       if (res.ok) {
         mem.attacks++;
         return { done: false, action: 'attack', card: cardName(atk.cardId), lane: bestLane };
@@ -5615,8 +7229,10 @@ const FCGEngine = {
   createMatch, allInPlay, allInsts, findInstByUid, drawCards, gainPower, spendPower, healPlayer, damagePlayer,
   concede,
   playCard, destroyCard, resolveAttack, previewAttack, findBlocker, beginTurn, endTurn, mulligan,
-  activateAbility, abilityUsesLeft, getValidTargets,
+  activateAbility, abilityUsesLeft, getValidTargets, effectiveClauses, activeRelativePower,
+  targetInAttackPath, attackSourceLanes, augmentHostEligible, chooseAugmentHost, effectiveRuleText,
   parseOps, applyOp, executeOps, fireTriggers, autoResolveText, conditionHolds, requirementHolds, evalRequirementText, requirementText,
+  addCounterToInst, removeCounterFromInst,
   aiMulliganDecision, aiStep, aiAttackLanes,
   fmtSigned, fmtPct, gaugePct, pName, oppOf,
 };
@@ -5928,6 +7544,15 @@ function instMiniHtml(inst, opts = {}) {
   </div>`;
 }
 
+function handAttachAllowed(inst, handCard) {
+  if (!inst || !handCard || !state) return false;
+  if (inst.zone === 'wearable' || inst.zone === 'augment') return false;
+  const a = E.analyzeCard(handCard);
+  if (a.keywords.augment) return E.augmentHostEligible(state, state.active, handCard, inst);
+  const hostZoneOk = E.LANES.includes(inst.zone) || E.isOfficeZone(inst.zone) || inst.zone === 'offMap';
+  return inst.owner === state.active && hostZoneOk;
+}
+
 function selectionContext() {
   const ctx = { targetUids: new Set(), handCard: null, handAllowed: [], handOwner: -1 };
   if (!ui.sel || !state) return ctx;
@@ -5979,28 +7604,37 @@ function attackerLanes(inst) {
 function attackTargetFor(attacker, p, zone, inst) {
   if (!attacker || !state || p === state.active) return null;
   if (zone === 'offMap' || zone === 'persistent') return null;
-  const opp = state.players[p];
   const atkZone = E.effectiveZoneOf ? E.effectiveZoneOf(state, attacker) : attacker.zone;
   const officeAtk = E.isOfficeZone(atkZone);
+  const giant = attackerIsGiant(attacker);
   const myLanes = attackerLanes(attacker);
   if (E.LANES.includes(zone)) {
+    let src;
     if (officeAtk) {
-      const src = E.OPPOSING_LANE[zone] || zone;
-      return { sourceLane: src, targetUid: inst ? inst.uid : null };
+      src = E.OPPOSING_LANE[zone] || zone;
+    } else {
+      src = myLanes.find(s => (E.OPPOSING_LANE[s] || s) === zone);
+      if (!src) return null;
     }
-    const src = myLanes.find(s => (E.OPPOSING_LANE[s] || s) === zone);
-    if (!src) return null;
-    return { sourceLane: attackerIsGiant(attacker) ? atkZone : src, targetUid: inst ? inst.uid : null };
+    const laneArg = (giant && !officeAtk) ? atkZone : src;
+    const sourceLanes = E.attackSourceLanes(state, attacker, laneArg);
+    let targetUid = null;
+    if (inst && E.targetInAttackPath(state, attacker, sourceLanes, inst).ok) targetUid = inst.uid;
+    return { sourceLane: laneArg, targetUid };
   }
   if (E.isOfficeZone(zone)) {
-    const candidateLanes = officeAtk ? E.LANES : myLanes;
-    const open = candidateLanes.filter(s => {
-      const oz = E.OPPOSING_LANE[s] || s;
-      return !slotHasReadyBlocker(opp.slots[oz]);
-    });
-    if (!open.length) return null;
-    const srcLane = officeAtk ? open[0] : (attackerIsGiant(attacker) ? atkZone : open[0]);
-    return { sourceLane: srcLane, targetUid: inst ? inst.uid : null };
+    if (!inst) return null;
+    const candidateLanes = officeAtk ? E.LANES : (giant ? E.LANES.filter(z => myLanes.includes(z)) : myLanes);
+    if (!candidateLanes.length) return null;
+    for (const src of candidateLanes) {
+      const laneArg = (officeAtk || giant) ? src : src;
+      const sourceLanes = E.attackSourceLanes(state, attacker, laneArg);
+      if (E.targetInAttackPath(state, attacker, sourceLanes, inst).ok) {
+        const engineLane = officeAtk ? src : (giant ? (E.isOfficeZone(atkZone) ? src : atkZone) : src);
+        return { sourceLane: engineLane, targetUid: inst.uid };
+      }
+    }
+    return null;
   }
   return null;
 }
@@ -6034,18 +7668,19 @@ function slotHtml(p, zone, ctx, attacker) {
 
   if (zone === 'offMap') {
     if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('offMap')) targetable = true;
-    if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach')) targetable = true;
+    const attachEligible = !!(ctx.handCard && ctx.handAllowed.includes('attach') && E.analyzeCard(ctx.handCard).keywords.augment);
+    if (ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach') && !attachEligible) targetable = true;
     const list = pl.offMap || [];
     inner = `<div class="zone-list">${list.map(x => instMiniHtml(x, {
       small: true,
-      targetable: ctx.targetUids.has(x.uid) || !!(ctx.handCard && p === ctx.handOwner && ctx.handAllowed.includes('attach')),
+      targetable: ctx.targetUids.has(x.uid) || !!(ctx.handCard && ctx.handAllowed.includes('attach') && handAttachAllowed(x, ctx.handCard)),
       selected: !!(ui.inspect && ui.inspect.uid === x.uid),
     })).join('') || '<span class="zone-empty">EMPTY</span>'}</div>`;
   } else {
-    if (ctx.handCard && p === ctx.handOwner) {
-      if (ctx.handAllowed.includes('attach')) {
-        if (inst) targetable = true;
-      } else if (ctx.handAllowed.includes(zone) && !inst) {
+    if (ctx.handCard && ctx.handAllowed.includes('attach')) {
+      if (inst && handAttachAllowed(inst, ctx.handCard)) targetable = true;
+    } else if (ctx.handCard && p === ctx.handOwner) {
+      if (ctx.handAllowed.includes(zone) && !inst) {
         targetable = true;
       }
     }
@@ -6343,6 +7978,7 @@ function renderInspector() {
   }
   const inst = insp.uid ? E.findInstByUid(state, insp.uid) : null;
   const a = E.analyzeCard(card);
+  const clauses = inst && E.effectiveClauses ? E.effectiveClauses(state, inst) : a.clauses;
   const human = isHumanTurn();
   const ownActive = human && inst && inst.owner === state.active;
   const tags = E.keywordTags(card);
@@ -6422,9 +8058,10 @@ function renderInspector() {
   }
 
   const autoLines = [];
-  for (const cl of a.clauses) {
+  for (const cl of clauses) {
     if (cl.trigger === 'opt') continue;
-    autoLines.push(`<b>${esc(cl.label)}:</b> ${highlightText(cl.text)}`);
+    const src = cl.grantedBy ? ` <span class="pill crimson">Agony · ${esc(cl.grantedBy)}</span>` : '';
+    autoLines.push(`<b>${esc(cl.label)}:</b> ${highlightText(cl.text)}${src}`);
   }
   if (autoLines.length) {
     html += `<div class="insp-section"><h3>AUTOMATIC TRIGGERS</h3><div class="insp-effect" style="font-weight:normal">${autoLines.join('<br>')}</div></div>`;
@@ -6439,7 +8076,8 @@ function renderInspector() {
   if (handSel && human) {
     const allowed = E.allowedZones(card);
     if (allowed.includes('attach')) {
-      actionsHtml += `<div class="insp-note">Costume: select it, then tap one of your characters on the map to wear it. (Or drag it onto a character.)</div>`;
+      const isAug = E.analyzeCard(card).keywords.augment;
+      actionsHtml += `<div class="insp-note">${isAug ? 'Augment: select it, then tap a qualifying host card on either map to attach it. (Or drag it onto a host.)' : 'Wearable / Costume: select it, then tap one of your characters on the map to wear it. (Or drag it onto a character.)'}</div>`;
     } else {
       for (const z of allowed) {
         actionsHtml += `<button class="btn ability-btn" type="button" data-quickplay="${esc(z)}">Play to ${esc(E.ZONE_LABEL[z] || z)} — cost ${powerText(card)}</button>`;
@@ -6464,13 +8102,29 @@ function renderInspector() {
       const why = inst.enteredTurn === state.turnSerial && !E.getKeywords(state, inst).aggressive ? 'Cannot attack the turn it was played (no Aggressive).' : 'Cannot attack.';
       actionsHtml += `<div class="insp-note">${esc(why)}</div>`;
     }
-    const optClauses = a.clauses.map((cl, i) => ({ cl, i })).filter(x => x.cl.trigger === 'opt');
+    const optClauses = clauses.map((cl, i) => ({ cl, i })).filter(x => x.cl.trigger === 'opt');
     for (const { cl, i } of optClauses) {
       const left = E.abilityUsesLeft(state, inst, cl);
+      const srcTag = cl.grantedBy ? ` [Agony: ${cl.grantedBy}]` : '';
+      const label = inst.zone === 'augment' && /Controlled Shock/i.test(card.name || '')
+        ? 'Scrap — Reactivate host'
+        : abilityLabel(cl, inst);
       actionsHtml += `<button class="btn ability-btn" type="button" data-ability-clause="${i}" ${left <= 0 ? 'disabled' : ''}>
-        ▶ ${esc(abilityLabel(cl, inst))}</button>`;
+        ▶ ${esc(label)}${esc(srcTag)}</button>`;
     }
-    if (!optClauses.length) actionsHtml += `<div class="insp-note">No activated abilities on this card.</div>`;
+    if (inst.zone === 'augment' && /V\.?A\.?N\.?N\.?I\.? Mask/i.test(card.name || '')) {
+      actionsHtml += `<button class="btn ability-btn" type="button" data-ability-clause="0">▶ Return to hand</button>`;
+    }
+    // Controlled Shock attached by the opponent to your Funtime: the host's
+    // controller is the one allowed to Scrap it.
+    for (const w of (inst.wearables || [])) {
+      if (w.zone === 'augment' && /Controlled Shock/i.test(E.cardName(w.cardId)) && w.owner !== inst.owner) {
+        actionsHtml += `<button class="btn ability-btn" type="button" data-ability-uid="${esc(w.uid)}" data-ability-clause="0">▶ Scrap — Reactivate this card</button>`;
+      }
+    }
+    if (!optClauses.length && !(inst.zone === 'augment' && /V\.?A\.?N\.?N\.?I\.? Mask/i.test(card.name || ''))) {
+      actionsHtml += `<div class="insp-note">No activated abilities on this card.</div>`;
+    }
   } else if (inst && human && inst.owner !== state.active) {
     actionsHtml += `<div class="insp-note">Opponent card — effects targeting it resolve automatically.</div>`;
   } else if (inst && !human) {
@@ -6516,6 +8170,9 @@ function renderInspector() {
     ui.inspect = { cardId: w.cardId, uid: w.uid };
     SFX.click();
     renderAll();
+  }));
+  el.querySelectorAll('[data-ability-uid]').forEach(b => b.addEventListener('click', () => {
+    attemptAbility(b.getAttribute('data-ability-uid'), parseInt(b.getAttribute('data-ability-clause'), 10) || 0);
   }));
   el.querySelectorAll('[data-ability-clause]').forEach(b => b.addEventListener('click', () => {
     if (!inst) return;
@@ -6963,11 +8620,13 @@ function handleInstClick(inst, zoneEl) {
     const card = E.getCard(ui.sel.cardId);
     const allowed = E.allowedZones(card);
     if (allowed.includes('attach')) {
-      if (inst.owner === state.active && inst.zone !== 'wearable') {
+      if (handAttachAllowed(inst, card)) {
         tryPlayFromHand(ui.sel.index, 'attach', inst.uid);
         return;
       }
-      toast('Choose one of your own characters to wear this Costume.');
+      const isAug = E.analyzeCard(card).keywords.augment;
+      toast(isAug ? 'Choose a qualifying host card for this Augment.' : 'Choose one of your own characters to wear this Costume.');
+      SFX.error();
       return;
     }
     if (zoneEl && inst.owner === state.active) {
@@ -7020,7 +8679,8 @@ function handleZoneClick(p, zone) {
     const card = E.getCard(ui.sel.cardId);
     const allowed = E.allowedZones(card);
     if (allowed.includes('attach')) {
-      toast('Choose one of your characters on the map to wear this Costume.');
+      const isAug = E.analyzeCard(card).keywords.augment;
+      toast(isAug ? 'Choose a qualifying host card for this Augment.' : 'Choose one of your own characters on the map to wear this Costume.');
       SFX.error();
       return;
     }
@@ -7107,13 +8767,19 @@ function onDragOver(e) {
   if (!state || !isHumanTurn() || !ui.drag) return;
   const info = dropTargetInfo(e);
   clearDropHints();
-  if (!info || info.p !== state.active) return;
+  if (!info) return;
   const card = E.getCard(state.players[state.active].hand[ui.drag.index]);
   if (!card) return;
   const allowed = E.allowedZones(card);
+  const isAttach = allowed.includes('attach');
+  if (!isAttach && info.p !== state.active) return;
   let ok = false;
-  if (allowed.includes('attach')) ok = !!(info.uid && (() => { const i = E.findInstByUid(state, info.uid); return i && i.owner === state.active && i.zone !== 'wearable'; })());
-  else if (info.uid && info.zone !== 'offMap' && info.zone !== 'persistent') ok = false;
+  if (isAttach) {
+    if (info.uid) {
+      const host = E.findInstByUid(state, info.uid);
+      ok = !!(host && handAttachAllowed(host, card));
+    }
+  } else if (info.uid && info.zone !== 'offMap' && info.zone !== 'persistent') ok = false;
   else ok = allowed.includes(info.zone);
   if (ok) {
     e.preventDefault();
@@ -7128,19 +8794,23 @@ function onDrop(e) {
   clearDropHints();
   const idx = ui.drag.index;
   ui.drag = null;
-  if (!info || info.p !== state.active) return;
-  e.preventDefault();
+  if (!info) return;
   const card = E.getCard(state.players[state.active].hand[idx]);
   if (!card) return;
   const allowed = E.allowedZones(card);
   if (allowed.includes('attach')) {
+    const isAug = E.analyzeCard(card).keywords.augment;
+    if (info.p !== state.active && !isAug) return;
+    e.preventDefault();
     if (info.uid) {
       const host = E.findInstByUid(state, info.uid);
-      if (host && host.owner === state.active && host.zone !== 'wearable') tryPlayFromHand(idx, 'attach', host.uid);
-      else toast('Costumes must be dropped onto one of your characters.');
-    } else toast('Drop the Costume onto one of your characters.');
+      if (host && handAttachAllowed(host, card)) tryPlayFromHand(idx, 'attach', host.uid);
+      else toast(isAug ? 'Augments must be dropped onto a qualifying host card.' : 'Costumes must be dropped onto one of your characters.');
+    } else toast(isAug ? 'Drop the Augment onto a qualifying host card.' : 'Drop the Costume onto one of your characters.');
     return;
   }
+  if (info.p !== state.active) return;
+  e.preventDefault();
   if (info.uid && info.zone !== 'offMap' && info.zone !== 'persistent') { toast(`${E.ZONE_LABEL[info.zone]} is occupied.`); SFX.error(); return; }
   tryPlayFromHand(idx, info.zone, null);
 }

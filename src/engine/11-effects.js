@@ -130,6 +130,8 @@ function parseOps(text) {
 
   const sc = splitConditionText(t);
   const e = sc.effect || t;
+  const stackCostM = e.match(/^(?:you may\s+)?(?:remove|discard)\s+(a|an|one|two|three|\d+)\s+cards?\s+from\s+(?:this card'?s|its|it'?s|your)\s+(?:stack|STACK)\s+to\b/i);
+  if (stackCostM) add({ type: 'discardFromStack', n: toNum(stackCostM[1]) });
   const cap = (op) => {
     if (op && max != null && ['addCounter', 'buffSelf', 'buffTarget', 'buffAll', 'debuffTarget', 'debuffAll'].includes(op.type) && op.max == null) op.max = max;
     return op;
@@ -255,7 +257,8 @@ function parseOps(text) {
   if (/\bdiscard (?:your )?hand\b/i.test(e)) add({ type: 'discard', n: 99 });
 
   /* ---------------- reveal / archive ---------------- */
-  if ((m = e.match(/\breveal\s+(?:the\s+)?(?:top|bottom)\s+(?:(\w+)\s+)?cards?/i))) {
+  if (/reveal the top card of both deck/i.test(e)) add({ type: 'revealBothDecks' });
+  else if ((m = e.match(/\breveal\s+(?:the\s+)?(?:top|bottom)\s+(?:(\w+)\s+)?cards?/i))) {
     const n = m[1] ? toNum(m[1]) : 1;
     const filter = firstFilter(e);
     if (/\badd\b[^.;]*\bto (?:your )?hand/i.test(e)) add({ type: 'revealTake', n, filter });

@@ -160,8 +160,7 @@ function effectiveJp(state, inst) {
     const own = allInPlay(state, inst.owner);
     if (own.some(x => x.uid !== inst.uid && /Your cards with "Music Box" counters have \+1 JP/i.test((getCard(x.cardId) || {}).effect || ''))) jp += 1;
   }
-  // Agony stacks
-  if (inst.stacks && inst.stacks.length && /\bAGONY\b/i.test(text)) jp += inst.stacks.length;
+  // Stacks themselves do not grant JP; individual cards handle stack JP bonuses.
   // Conditional stat bonuses from card texts
   if (/this card has \+(\d+) JP while it has a "Light" counter on it and 1 \+JP more for every adjacent card with a "Light" counter/i.test(text) && (counters.light || 0) > 0) {
     jp += 1;
@@ -188,8 +187,73 @@ function effectiveJp(state, inst) {
   if (/this card gains \+1 JP for every 4 characters in your salvage/i.test(text)) {
     jp += Math.floor(((state.players[inst.owner] || {}).discard || []).length / 4);
   }
+  // Wearing a Costume or holding a Stack grants +1 JP (and +1 more in a fight,
+  // applied by combatJpPair).
+  if (/If this card is WEARING another card or has a card in its STACK, it has \+1 JP and \+1 more JP when fighting/i.test(text) &&
+      (outerWearable(inst) || (inst.stacks || []).length)) jp += 1;
+  // AUGMENT static JP bonuses (e.g. The Blade Of Light: "it gains +1 JP").
+  const augProfile = augmentHostProfile(inst);
+  if (augProfile.text) {
+    const blade = (augProfile.text.match(/add a "Light" counter to that card and it gains \+1 JP/gi) || []).length;
+    jp += blade;
+    if (/This card has \+1 JP while attacking if you control an "Eleanor" card/i.test(text) && state.active === inst.owner) {
+      const own = allInPlay(state, inst.owner);
+      if (own.some(x => /eleanor/i.test(cardName(x.cardId)))) jp += 1;
+    }
+  }
   // Wearables act independently: they do not add their JP to the host.
   return Math.max(0, jp);
+}
+
+function grantedRuleText(state, inst) {
+  if (!inst || typeof effectiveClauses !== 'function') return '';
+  try {
+    return effectiveClauses(state, inst)
+      .filter(cl => cl && cl.grantedBy)
+      .map(cl => cl.text || '')
+      .join('\n');
+  } catch (e) {
+    return '';
+  }
+}
+
+function attachedAugments(inst) {
+  if (!inst || !Array.isArray(inst.wearables)) return [];
+  return inst.wearables.filter(w => w && w.zone === 'augment');
+}
+
+/* Traits, names and designs granted to a host by its attached AUGMENT cards. */
+function augmentHostProfile(host) {
+  const profile = { names: [], traits: [], designs: [], replaceDesign: null, text: '' };
+  if (!host || !Array.isArray(host.wearables)) return profile;
+  const flags = host.flags || {};
+  if (Array.isArray(flags.extraNames)) profile.names.push(...flags.extraNames);
+  if (Array.isArray(flags.extraTraits)) profile.traits.push(...flags.extraTraits);
+  if (Array.isArray(flags.extraDesigns)) profile.designs.push(...flags.extraDesigns);
+  for (const a of attachedAugments(host)) {
+    const c = getCard(a.cardId);
+    const t = (c && c.effect) || '';
+    profile.text += '\n' + t;
+    if (/has "Glamrock Chica" in its name/i.test(t)) profile.names.push('Glamrock Chica');
+    if (/has "Roxanne Wolf" in its name/i.test(t)) profile.names.push('Roxanne Wolf');
+    if (/(?:has|having) "Monty Gator" in (?:its|it) name/i.test(t)) profile.names.push('Monty Gator');
+    if (/(?:has|having) "Freddy" in (?:its|it) name/i.test(t)) profile.names.push('Freddy');
+    if (/\[Illusion\] typing/i.test(t)) profile.traits.push('Illusion');
+    if (/becomes \[Springlock\] type/i.test(t)) profile.traits.push('Springlock');
+    if (/\[Rabbit\] Type/i.test(t)) profile.traits.push('Rabbit');
+    if (/\[Alli?g[^\]]*\]\s*design/i.test(t)) profile.designs.push('Alligator');
+    if (/\[Bear\]\s*design/i.test(t)) profile.designs.push('Bear');
+    if (/its design is replaced with \[Child\]/i.test(t)) profile.replaceDesign = 'Child';
+    if (/chosen \[Design\]/i.test(t) && host.flags && host.flags.augmentChosenDesign) profile.designs.push(host.flags.augmentChosenDesign);
+    if (/revealed card'?s \[Design\]/i.test(t) && host.flags && Array.isArray(host.flags.augmentRevealedDesigns)) profile.designs.push(...host.flags.augmentRevealedDesigns);
+  }
+  return profile;
+}
+
+function effectiveRuleText(state, inst) {
+  if (!inst) return '';
+  const card = getCard(inst.cardId);
+  return ((card && card.effect) || '') + '\n' + grantedRuleText(state, inst);
 }
 
 function getKeywords(state, inst) {
@@ -197,6 +261,13 @@ function getKeywords(state, inst) {
   const a = analyzeCard(card);
   const kw = Object.assign({}, a.keywords);
   const text = card.effect || '';
+  // Agony: abilities granted by stacked cards (and the card's own Agony body)
+  // can grant keywords to the Stack Master.
+  const gtext = grantedRuleText(state, inst).replace(/\{[^}]*\}|\[[^\]]*\]|"[^"]*"/g, ' ');
+  if (/\bdefender\b/i.test(gtext) && !/\b(?:not|isn't|is not|can't be|cannot be)\s+(?:a\s+)?defender\b/i.test(gtext)) kw.defender = true;
+  if (/\baggressive\b/i.test(gtext) && !/\b(?:not|isn't|is not)\s+(?:an?\s+)?aggressive\b/i.test(gtext)) kw.aggressive = true;
+  if (/\bunstoppable\b/i.test(gtext) && !/\b(?:not|isn't|is not)\s+(?:an?\s+)?unstoppable\b/i.test(gtext)) kw.unstoppable = true;
+  if (/\bretired\b/i.test(gtext) && !/\b(?:not|isn't|is not)\s+(?:an?\s+)?retired\b/i.test(gtext)) kw.retired = true;
   // Conditional keywords from well-known FCG card texts
   if (/If the Power is at 0% during your turn,? make this card aGGRESSIVe & uNSTOPPABLe/i.test(text) && state.gauge === 0) {
     kw.aggressive = true; kw.unstoppable = true;
@@ -217,6 +288,11 @@ function getKeywords(state, inst) {
   if (inst.flags && inst.flags.grantedAggressive) kw.aggressive = true;
   if (inst.flags && inst.flags.grantedUnstoppable) kw.unstoppable = true;
   if (inst.flags && inst.flags.grantedDefender) kw.defender = true;
+  const augProfile = augmentHostProfile(inst);
+  if (augProfile.text) {
+    if (/\bhas the Keyword \{?Bizarre\}?/i.test(augProfile.text)) kw.bizarre = true;
+    if (/make it uNSTOPPABLe/i.test(augProfile.text) && inst.flags && inst.flags.augmentUnstoppable) kw.unstoppable = true;
+  }
   return kw;
 }
 
@@ -238,9 +314,17 @@ function counterLabel(key) {
   return key.charAt(0).toUpperCase() + key.slice(1);
 }
 
+function isAttachedZone(zone) {
+  return zone === 'wearable' || zone === 'augment';
+}
+
 function outerWearable(inst) {
   if (!inst || !inst.wearables || !inst.wearables.length) return null;
-  return inst.wearables[inst.wearables.length - 1];
+  for (let i = inst.wearables.length - 1; i >= 0; i--) {
+    const w = inst.wearables[i];
+    if (w && w.zone !== 'augment') return w;
+  }
+  return null;
 }
 
 function isOfficeZone(zone) {
@@ -253,7 +337,15 @@ function effectiveZoneOf(state, inst) {
     const host = findInstByUid(state, inst.hostUid);
     if (host) return host.zone;
   }
+  if (inst.sharedWithUid) {
+    const host = findInstByUid(state, inst.sharedWithUid);
+    if (host) return host.zone;
+  }
   return inst.zone;
+}
+
+function isCharacterCard(card) {
+  return !!(card && card.power != null && !isCustomizationCard(card));
 }
 
 function costTier(power) {
@@ -279,6 +371,8 @@ function cardAliases(card) {
   }
   if (/\bmangle\b/i.test(name)) { out.add('Funtime Foxy'); out.add('Toy Foxy'); }
   if (/nightmarionne/i.test(name)) out.add('Nightmare Puppet');
+  if (/old yellow one/i.test(name)) out.add('Withered Golden Freddy');
+  if (/withered golden freddy/i.test(name)) out.add('The Old Yellow One');
   return Array.from(out);
 }
 
